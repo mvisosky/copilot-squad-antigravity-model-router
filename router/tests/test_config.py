@@ -1,4 +1,4 @@
-"""Tests for universal defaults, example cast routing, overrides, and Carbon clamping."""
+"""Unit tests for routing configuration loading, defaults, overrides, and clamping."""
 
 from __future__ import annotations
 
@@ -10,16 +10,16 @@ import pytest
 from squad_model_router.config import resolve_route
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_ROUTING = PLUGIN_ROOT / "templates" / "routing.default.json"
-EXAMPLE_ROUTING = PLUGIN_ROOT / "examples" / "routing" / "routing.example.json"
+UNIVERSAL_ROUTING_PATH = PLUGIN_ROOT / "templates" / "routing.default.json"
+EXAMPLE_ROUTING_PATH = PLUGIN_ROOT / "examples" / "routing" / "routing.example.json"
 
 
-def _load_default_config() -> dict:
-    return json.loads(DEFAULT_ROUTING.read_text(encoding="utf-8"))
+def _load_universal_config() -> dict:
+    return json.loads(UNIVERSAL_ROUTING_PATH.read_text(encoding="utf-8"))
 
 
 def _load_example_config() -> dict:
-    return json.loads(EXAMPLE_ROUTING.read_text(encoding="utf-8"))
+    return json.loads(EXAMPLE_ROUTING_PATH.read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize(
@@ -32,16 +32,19 @@ def _load_example_config() -> dict:
     ],
 )
 def test_universal_builtin_routes(
-    member: str, expected_model: str, expected_thinking: str
+    member: str,
+    expected_model: str,
+    expected_thinking: str,
 ) -> None:
-    cfg = _load_default_config()
-    route = resolve_route(cfg, member)
-    assert route.member == member
-    assert route.backend == "cli"
+    route = resolve_route(_load_universal_config(), member)
+    assert route.backend == "acp"
     assert route.model == expected_model
     assert route.thinking == expected_thinking
     assert route.clamped_from is None
     assert route.used_fallback is False
+    assert route.stream_logs is True
+    assert route.acp_sandbox is False
+    assert route.permissions.mode == "policy"
 
 
 @pytest.mark.parametrize(
@@ -58,12 +61,12 @@ def test_universal_builtin_routes(
     ],
 )
 def test_example_cast_member_pinned_routes(
-    member: str, expected_model: str, expected_thinking: str
+    member: str,
+    expected_model: str,
+    expected_thinking: str,
 ) -> None:
-    cfg = _load_example_config()
-    route = resolve_route(cfg, member)
-    assert route.member == member
-    assert route.backend == "cli"
+    route = resolve_route(_load_example_config(), member)
+    assert route.backend == "acp"
     assert route.model == expected_model
     assert route.thinking == expected_thinking
     assert route.clamped_from is None
@@ -71,77 +74,87 @@ def test_example_cast_member_pinned_routes(
 
 
 def test_unknown_member_falls_back_to_default() -> None:
-    cfg = _load_default_config()
-    route = resolve_route(cfg, "new-specialist")
+    route = resolve_route(_load_universal_config(), "mystery-member")
     assert route.model == "gemini-4-hydrogen"
     assert route.thinking == "MEDIUM"
     assert route.used_fallback is True
-    assert route.clamped_from is None
 
 
 def test_model_and_thinking_overrides() -> None:
-    cfg = _load_example_config()
-    escalated_lead = resolve_route(
-        cfg,
-        "ripley",
-        model_override="gemini-4-neon",
+    route = resolve_route(
+        _load_example_config(),
+        "dallas",
+        model_override="gemini-4-hydrogen",
         thinking_override="xhigh",
     )
-    assert escalated_lead.model == "gemini-4-neon"
-    assert escalated_lead.thinking == "XHIGH"
-    assert escalated_lead.clamped_from is None
-
-    escalated_dev = resolve_route(cfg, "dallas", thinking_override="XHIGH")
-    assert escalated_dev.model == "gemini-4-neon"
-    assert escalated_dev.thinking == "XHIGH"
-    assert escalated_dev.clamped_from is None
+    assert route.model == "gemini-4-hydrogen"
+    assert route.thinking == "XHIGH"
+    assert route.clamped_from is None
 
 
 def test_carbon_xhigh_is_clamped_to_high() -> None:
-    cfg = _load_example_config()
-
-    lead_clamped = resolve_route(cfg, "ripley", thinking_override="XHIGH")
-    assert lead_clamped.model == "gemini-4-carbon"
-    assert lead_clamped.thinking == "HIGH"
-    assert lead_clamped.clamped_from == "XHIGH"
-
-    dev_clamped = resolve_route(
-        cfg,
-        "dallas",
-        model_override="gemini-4-carbon",
+    route = resolve_route(
+        _load_example_config(),
+        "ripley",
         thinking_override="XHIGH",
     )
-    assert dev_clamped.model == "gemini-4-carbon"
-    assert dev_clamped.thinking == "HIGH"
-    assert dev_clamped.clamped_from == "XHIGH"
+    assert route.model == "gemini-4-carbon"
+    assert route.thinking == "HIGH"
+    assert route.clamped_from == "XHIGH"
 
 
 def test_invalid_thinking_level_raises() -> None:
-    cfg = _load_default_config()
     with pytest.raises(ValueError, match="Invalid thinking level"):
-        resolve_route(cfg, "scribe", thinking_override="ULTRA")
+        resolve_route(_load_universal_config(), "scribe", thinking_override="TURBO")
+
+
+@pytest.mark.parametrize("legacy_backend", ["cli", "sdk"])
+def test_legacy_backends_raise_helpful_error(legacy_backend: str) -> None:
+    config = _load_universal_config()
+    config["backend"] = legacy_backend
+    with pytest.raises(ValueError, match="no longer supported"):
+        resolve_route(config, "scribe")
 
 
 def test_invalid_backend_raises() -> None:
-    cfg = _load_default_config()
-    cfg["backend"] = "unknown"
+    config = _load_universal_config()
+    config["backend"] = "grpc"
     with pytest.raises(ValueError, match="Invalid backend"):
-        resolve_route(cfg, "scribe")
+        resolve_route(config, "scribe")
 
 
-def test_cli_output_format_defaults_and_overrides(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv("SQUAD_CLI_OUTPUT_FORMAT", raising=False)
-    cfg = _load_default_config()
-    assert resolve_route(cfg, "scribe").cli_output_format == "stream-json"
+def test_stream_logs_and_acp_sandbox_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = _load_universal_config()
+    monkeypatch.setenv("SQUAD_STREAM_LOGS", "false")
+    monkeypatch.setenv("SQUAD_ACP_SANDBOX", "true")
+    route = resolve_route(config, "scribe")
+    assert route.stream_logs is False
+    assert route.acp_sandbox is True
 
-    cfg["cli_output_format"] = "json"
-    assert resolve_route(cfg, "scribe").cli_output_format == "json"
 
-    monkeypatch.setenv("SQUAD_CLI_OUTPUT_FORMAT", "stream-json")
-    assert resolve_route(cfg, "scribe").cli_output_format == "stream-json"
+def test_member_permission_override_applied() -> None:
+    config = _load_universal_config()
+    config["members"]["rai"]["permissions"] = {"mode": "read_only"}
+    rai_route = resolve_route(config, "rai")
+    scribe_route = resolve_route(config, "scribe")
+    assert rai_route.permissions.mode == "read_only"
+    assert scribe_route.permissions.mode == "policy"
 
-    monkeypatch.setenv("SQUAD_CLI_OUTPUT_FORMAT", "yaml")
-    with pytest.raises(ValueError, match="Invalid cli_output_format"):
-        resolve_route(cfg, "scribe")
+
+def test_cleanup_conversations_modes_and_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = _load_universal_config()
+    assert resolve_route(config, "scribe").cleanup_conversations == "always"
+
+    config["cleanup_conversations"] = False
+    assert resolve_route(config, "scribe").cleanup_conversations == "never"
+
+    config["cleanup_conversations"] = "on_success"
+    assert resolve_route(config, "scribe").cleanup_conversations == "on_success"
+
+    monkeypatch.setenv("SQUAD_CLEANUP_CONVERSATIONS", "always")
+    assert resolve_route(config, "scribe").cleanup_conversations == "always"
+
+    monkeypatch.delenv("SQUAD_CLEANUP_CONVERSATIONS")
+    config["cleanup_conversations"] = "invalid-mode"
+    with pytest.raises(ValueError, match="Invalid cleanup_conversations"):
+        resolve_route(config, "scribe")

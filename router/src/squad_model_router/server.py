@@ -12,7 +12,7 @@ from typing import Any
 from mcp.server.fastmcp import Context, FastMCP
 
 from squad_model_router.audit import append_audit_record
-from squad_model_router.backends import run_via_cli, run_via_sdk
+from squad_model_router.backends import run_via_acp
 from squad_model_router.config import find_repo_root, load_routing_config, resolve_route
 from squad_model_router.prompt import assemble_prompt
 
@@ -36,6 +36,8 @@ def _format_header(
     backend: str,
     model: str,
     thinking: str,
+    permission_mode: str = "policy",
+    permission_denials: int = 0,
     clamped_from: str | None = None,
     used_fallback: bool = False,
 ) -> str:
@@ -45,7 +47,10 @@ def _format_header(
         f"backend={backend}",
         f"model={model}",
         f"thinking={thinking}",
+        f"permission_mode={permission_mode}",
     ]
+    if permission_denials > 0:
+        parts.append(f"denials={permission_denials}")
     if clamped_from:
         parts.append(f"clamped_from={clamped_from}")
     if used_fallback:
@@ -84,7 +89,7 @@ async def run_squad_agent(
     thinking_override: str | None = None,
     ctx: Context | None = None,
 ) -> str:
-    """Dispatch a Squad specialist on its hard-pinned Gemini model and thinking level.
+    """Dispatch a Squad specialist on its hard-pinned Gemini model and thinking level via ACP.
 
     Args:
         member: Squad cast member name (e.g. "architect", "backend", "devops", "qa", "scribe").
@@ -110,6 +115,8 @@ async def run_squad_agent(
                     "member": normalized,
                     "model": None,
                     "thinking": None,
+                    "permission_mode": None,
+                    "permission_denials": 0,
                     "clamped_from": None,
                     "used_fallback": False,
                     "status": "blocked_recursion",
@@ -133,8 +140,9 @@ async def run_squad_agent(
     audit_record: dict[str, Any] = {
         "event": "completed",
         "run_id": run_id,
-        "backend": None,
-        "cli_output_format": None,
+        "backend": "acp",
+        "permission_mode": None,
+        "permission_denials": 0,
         "stream_log": None,
         "member": member.strip().lower(),
         "model": None,
@@ -144,6 +152,7 @@ async def run_squad_agent(
         "status": "error",
         "duration_ms": 0,
         "conversation_id": None,
+        "conversation_cleaned": False,
         "usage": None,
     }
 
@@ -155,9 +164,11 @@ async def run_squad_agent(
             model_override=model_override,
             thinking_override=thinking_override,
         )
-        if route.backend == "cli" and route.cli_output_format == "stream-json":
+        if route.stream_logs:
             stream_log_rel: str | None = f".squad/logs/runs/{run_id}-{route.member}.jsonl"
-            stream_log_path: Path | None = repo_root / ".squad" / "logs" / "runs" / f"{run_id}-{route.member}.jsonl"
+            stream_log_path: Path | None = (
+                repo_root / ".squad" / "logs" / "runs" / f"{run_id}-{route.member}.jsonl"
+            )
         else:
             stream_log_rel = None
             stream_log_path = None
@@ -165,7 +176,8 @@ async def run_squad_agent(
         audit_record.update(
             {
                 "backend": route.backend,
-                "cli_output_format": route.cli_output_format if route.backend == "cli" else None,
+                "permission_mode": route.permissions.mode,
+                "permission_denials": 0,
                 "stream_log": stream_log_rel,
                 "member": route.member,
                 "model": route.model,
@@ -190,7 +202,8 @@ async def run_squad_agent(
                     "event": "started",
                     "run_id": run_id,
                     "backend": route.backend,
-                    "cli_output_format": route.cli_output_format if route.backend == "cli" else None,
+                    "permission_mode": route.permissions.mode,
+                    "permission_denials": 0,
                     "stream_log": stream_log_rel,
                     "member": route.member,
                     "model": route.model,
@@ -207,30 +220,31 @@ async def run_squad_agent(
         await _emit_log(
             ctx,
             f"Starting {route.member} run_id={run_id} via {route.backend} "
-            f"(model={route.model}, thinking={route.thinking}{clamp_suffix})",
+            f"(model={route.model}, thinking={route.thinking}, "
+            f"permission_mode={route.permissions.mode}{clamp_suffix})",
         )
         await _report_progress(ctx, 0, 1)
 
-        if route.backend == "cli":
-            async def _on_stream_event(summary: str) -> None:
-                await _emit_log(ctx, f"{route.member} run_id={run_id} {summary}")
+        async def _on_stream_event(summary: str) -> None:
+            await _emit_log(ctx, f"{route.member} run_id={run_id} {summary}")
 
-            result = await run_via_cli(
-                route,
-                prompt,
-                resolved_workspace,
-                on_event=_on_stream_event,
-                stream_log_path=stream_log_path,
-            )
-        else:
-            result = await run_via_sdk(route, prompt, resolved_workspace, repo_root)
+        result = await run_via_acp(
+            route,
+            prompt,
+            resolved_workspace,
+            repo_root,
+            on_event=_on_stream_event,
+            stream_log_path=stream_log_path,
+        )
 
         audit_record.update(
             {
                 "status": "ok",
                 "duration_ms": result.duration_ms,
                 "conversation_id": result.conversation_id,
+                "conversation_cleaned": result.conversation_cleaned,
                 "usage": result.usage,
+                "permission_denials": result.permission_denials,
             }
         )
 
@@ -239,6 +253,8 @@ async def run_squad_agent(
             backend=route.backend,
             model=route.model,
             thinking=route.thinking,
+            permission_mode=route.permissions.mode,
+            permission_denials=result.permission_denials,
             clamped_from=route.clamped_from,
             used_fallback=route.used_fallback,
         )
@@ -248,32 +264,24 @@ async def run_squad_agent(
                 f"to `{route.thinking}` for `{route.model}`._"
             )
         return f"{header}\n\n{result.output}"
-
-    except TimeoutError as exc:
-        audit_record["status"] = "timeout"
-        audit_record["error"] = str(exc)
-        return f"ERROR: {exc}"
     except Exception as exc:  # noqa: BLE001
-        audit_record["status"] = "error"
         audit_record["error"] = str(exc)
-        return f"ERROR: {exc}"
+        raise
     finally:
         try:
             await append_audit_record(repo_root, audit_record)
         except OSError:
             pass
+        await _report_progress(ctx, 1, 1)
         await _emit_log(
             ctx,
             f"Finished {audit_record['member']} run_id={run_id} "
-            f"status={audit_record['status']} "
-            f"(model={audit_record['model']}, thinking={audit_record['thinking']}, "
-            f"duration_ms={audit_record['duration_ms']})",
+            f"status={audit_record['status']} duration_ms={audit_record['duration_ms']} "
+            f"permission_denials={audit_record['permission_denials']}",
         )
-        await _report_progress(ctx, 1, 1)
 
 
 def main() -> None:
-    """Run the FastMCP server over stdio transport."""
     mcp.run(transport="stdio")
 
 

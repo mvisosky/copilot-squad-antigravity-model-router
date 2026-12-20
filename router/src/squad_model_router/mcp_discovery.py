@@ -1,4 +1,4 @@
-"""MCP server discovery for the SDK backend (excluding router servers)."""
+"""MCP server discovery for ACP worker sessions (excluding router servers)."""
 
 from __future__ import annotations
 
@@ -154,12 +154,13 @@ def _load_from_mcp_config(
 
 
 def discover_mcp_servers(repo_root: Path) -> list[McpServerSpec]:
-    """Discover MCP servers for SDK worker sessions, excluding router servers.
+    """Discover MCP servers for ACP ``session/new``, excluding router servers.
 
     Precedence (first definition wins):
       1. ``.agents/agents/squad.md`` YAML frontmatter ``mcpServers``
       2. ``.agents/mcp_config.json``
-      3. ``.agents/plugins/*/mcp_config.json`` (with ``${PLUGIN_ROOT}`` expanded)
+      3. ``.mcp.json``
+      4. ``.agents/plugins/*/mcp_config.json`` (with ``${PLUGIN_ROOT}`` expanded)
     """
     discovered: dict[str, McpServerSpec] = {}
 
@@ -173,6 +174,9 @@ def discover_mcp_servers(repo_root: Path) -> list[McpServerSpec]:
     for spec in _load_from_mcp_config(repo_root / ".agents" / "mcp_config.json"):
         _register(spec)
 
+    for spec in _load_from_mcp_config(repo_root / ".mcp.json"):
+        _register(spec)
+
     plugins_dir = repo_root / ".agents" / "plugins"
     if plugins_dir.is_dir():
         for plugin_dir in sorted(p for p in plugins_dir.iterdir() if p.is_dir()):
@@ -181,3 +185,28 @@ def discover_mcp_servers(repo_root: Path) -> list[McpServerSpec]:
                 _register(spec)
 
     return list(discovered.values())
+
+
+def to_acp_mcp_servers(specs: list[McpServerSpec]) -> list[dict[str, Any]]:
+    """Convert normalized MCP specs into ACP ``session/new`` ``mcpServers`` entries."""
+    result: list[dict[str, Any]] = []
+    for spec in specs:
+        if spec.transport == "stdio" and spec.command:
+            result.append(
+                {
+                    "name": spec.name,
+                    "command": spec.command,
+                    "args": list(spec.args),
+                    "env": [{"name": k, "value": v} for k, v in spec.env.items()],
+                }
+            )
+        elif spec.transport == "http" and spec.url:
+            result.append(
+                {
+                    "type": "http",
+                    "name": spec.name,
+                    "url": spec.url,
+                    "headers": [{"name": k, "value": v} for k, v in spec.headers.items()],
+                }
+            )
+    return result

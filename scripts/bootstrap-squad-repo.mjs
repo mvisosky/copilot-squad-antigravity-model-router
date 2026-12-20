@@ -8,17 +8,20 @@
  *   2. Creates `.squad/routing.json` from `templates/routing.default.json` (if absent)
  *      and/or appends any newly cast members from `.squad/team.md` without
  *      overwriting existing entries.
- *   3. Ensures `.squad/logs/` and `.squad/.scratch/` are in `.gitignore`.
+ *   3. Ensures `.squad/logs/` is in `.gitignore`.
  *   4. Runs `patch-squad-adapter.mjs --repo <repo>`.
- *   5. Unless `--skip-mcp` is passed, runs `register-squad-mcp.mjs --repo <repo>`.
+ *   5. Optionally (only with `--register-mcp`) runs `register-squad-mcp.mjs --repo <repo>`.
+ *      Under the unified ACP backend (`agy acp`), `squad_state` is attached inline via
+ *      `session/new` `mcpServers`, so global registration is optional.
  *
  * Flags:
  *   --repo <dir>      Explicit repository root override (default: cwd).
  *   --sync-members    Explicitly emphasize syncing newly cast members from `.squad/team.md`
  *                     (always performed idempotently by default).
- *   --skip-mcp        Skip global `squad_state` registration.
+ *   --register-mcp    Also register `squad_state` globally via `agy mcp add`.
+ *   --skip-mcp        Accepted for backwards compatibility (default is now to skip).
  *   --if-agy-present  Pass `--if-agy-present` to `register-squad-mcp.mjs`.
- *   --dry-run         Pass `--dry-run` to `register-squad-mcp.mjs` and skip writes.
+ *   --dry-run         Preview actions without writing files.
  */
 
 import { spawnSync } from "node:child_process";
@@ -36,14 +39,16 @@ function parseArgs(argv) {
   const opts = {
     repo: null,
     syncMembers: false,
-    skipMcp: false,
+    registerMcp: false,
     ifAgyPresent: false,
     dryRun: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === "--skip-mcp") {
-      opts.skipMcp = true;
+    if (arg === "--register-mcp") {
+      opts.registerMcp = true;
+    } else if (arg === "--skip-mcp") {
+      opts.registerMcp = false;
     } else if (arg === "--sync-members") {
       opts.syncMembers = true;
     } else if (arg === "--if-agy-present") {
@@ -144,8 +149,8 @@ function main() {
     );
   }
 
-  // 2. Ensure .gitignore includes runtime artifacts
-  ensureGitignoreEntries(repoRoot, [".squad/logs/", ".squad/.scratch/"], opts.dryRun);
+  // 2. Ensure .gitignore includes runtime logs
+  ensureGitignoreEntries(repoRoot, [".squad/logs/"], opts.dryRun);
 
   // 3. Patch .agents/agents/squad.md
   if (opts.dryRun) {
@@ -156,12 +161,8 @@ function main() {
     runNodeScript(PATCH_SCRIPT, ["--repo", repoRoot]);
   }
 
-  // 4. Register squad_state globally for headless agy --print workers
-  if (opts.skipMcp) {
-    process.stdout.write(
-      "bootstrap-squad-repo: skipping global squad_state registration (--skip-mcp).\n"
-    );
-  } else {
+  // 4. Optional global squad_state registration (ACP attaches it inline by default)
+  if (opts.registerMcp) {
     const mcpArgs = ["--repo", repoRoot];
     if (opts.ifAgyPresent) {
       mcpArgs.push("--if-agy-present");
@@ -170,6 +171,10 @@ function main() {
       mcpArgs.push("--dry-run");
     }
     runNodeScript(REGISTER_MCP_SCRIPT, mcpArgs);
+  } else {
+    process.stdout.write(
+      "bootstrap-squad-repo: skipping global squad_state registration (ACP attaches squad_state inline via session/new; pass --register-mcp if needed globally).\n"
+    );
   }
 
   process.stdout.write("bootstrap-squad-repo: done.\n");

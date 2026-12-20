@@ -1,17 +1,18 @@
-"""Routing configuration loading, validation, and model-cap clamping."""
+"""Routing configuration loading, validation, model-cap clamping, and permission policy."""
 
 from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from squad_model_router.policy import PermissionPolicy, resolve_permission_policy
+
 THINKING_ORDER: tuple[str, ...] = ("LOW", "MEDIUM", "HIGH", "XHIGH")
-ALLOWED_BACKENDS: frozenset[str] = frozenset({"cli", "sdk"})
-ALLOWED_CLI_OUTPUT_FORMATS: frozenset[str] = frozenset({"json", "stream-json"})
-DEFAULT_CLI_OUTPUT_FORMAT = "stream-json"
+ALLOWED_BACKENDS: frozenset[str] = frozenset({"acp"})
+ALLOWED_CLEANUP_MODES: frozenset[str] = frozenset({"always", "on_success", "never"})
 DEFAULT_TIMEOUT_SECONDS = 600
 
 
@@ -26,7 +27,10 @@ class ResolvedRoute:
     clamped_from: str | None
     used_fallback: bool
     timeout_seconds: int
-    cli_output_format: str = DEFAULT_CLI_OUTPUT_FORMAT
+    stream_logs: bool = True
+    acp_sandbox: bool = False
+    cleanup_conversations: str = "always"
+    permissions: PermissionPolicy = field(default_factory=PermissionPolicy)
 
 
 def find_repo_root(start_dir: str | Path | None = None) -> Path:
@@ -80,13 +84,50 @@ def _normalize_thinking(raw: str, allowed: tuple[str, ...]) -> str:
     return value
 
 
+def _parse_bool_env(env_name: str, fallback: Any, default: bool) -> bool:
+    raw = os.environ.get(env_name)
+    if raw is not None and raw.strip() != "":
+        norm = raw.strip().lower()
+        if norm in {"1", "true", "yes", "on"}:
+            return True
+        if norm in {"0", "false", "no", "off"}:
+            return False
+        raise ValueError(f"Invalid boolean value for {env_name}: '{raw}'.")
+    if fallback is None:
+        return default
+    if isinstance(fallback, bool):
+        return fallback
+    raise ValueError(f"Expected boolean value for setting overridden by {env_name}, got {fallback!r}.")
+
+
+def _parse_cleanup_mode(raw: Any) -> str:
+    if raw is None:
+        return "always"
+    if isinstance(raw, bool):
+        return "always" if raw else "never"
+    if isinstance(raw, str):
+        norm = raw.strip().lower()
+        if norm == "":
+            return "always"
+        if norm in {"1", "true", "yes", "always"}:
+            return "always"
+        if norm in {"on_success", "on-success"}:
+            return "on_success"
+        if norm in {"0", "false", "no", "never"}:
+            return "never"
+    raise ValueError(
+        f"Invalid cleanup_conversations value: {raw!r}. "
+        "Allowed values: true/'always', 'on_success', false/'never'."
+    )
+
+
 def resolve_route(
     config: dict[str, Any],
     member: str,
     model_override: str | None = None,
     thinking_override: str | None = None,
 ) -> ResolvedRoute:
-    """Resolve a Squad member's backend, model slug, and thinking level.
+    """Resolve a Squad member's ACP model slug, thinking level, and permission policy.
 
     Applies per-call overrides, validates thinking level against allowed values,
     and clamps any model that exceeds its configured ``model_caps[model].max_thinking``.
@@ -95,23 +136,24 @@ def resolve_route(
     if not normalized_member:
         raise ValueError("Squad member name must be non-empty.")
 
-    backend = str(config.get("backend", "cli")).strip().lower()
+    backend = str(config.get("backend", "acp")).strip().lower()
+    if backend in {"cli", "sdk"}:
+        raise ValueError(
+            f"Backend '{backend}' is no longer supported. squad-model-router now uses "
+            "the unified 'acp' backend (agy acp). Remove 'backend' or set '\"backend\": \"acp\"' "
+            "in .squad/routing.json."
+        )
     if backend not in ALLOWED_BACKENDS:
         raise ValueError(
             f"Invalid backend '{backend}'. Allowed values: {', '.join(sorted(ALLOWED_BACKENDS))}."
         )
 
-    raw_cli_output_format = (
-        os.environ.get("SQUAD_CLI_OUTPUT_FORMAT")
-        or config.get("cli_output_format")
-        or DEFAULT_CLI_OUTPUT_FORMAT
+    stream_logs = _parse_bool_env("SQUAD_STREAM_LOGS", config.get("stream_logs"), True)
+    acp_sandbox = _parse_bool_env("SQUAD_ACP_SANDBOX", config.get("acp_sandbox"), False)
+    raw_cleanup = os.environ.get("SQUAD_CLEANUP_CONVERSATIONS")
+    cleanup_conversations = _parse_cleanup_mode(
+        raw_cleanup if raw_cleanup is not None and raw_cleanup.strip() != "" else config.get("cleanup_conversations")
     )
-    cli_output_format = str(raw_cli_output_format).strip().lower()
-    if cli_output_format not in ALLOWED_CLI_OUTPUT_FORMATS:
-        raise ValueError(
-            f"Invalid cli_output_format '{raw_cli_output_format}'. "
-            f"Allowed values: {', '.join(sorted(ALLOWED_CLI_OUTPUT_FORMATS))}."
-        )
 
     raw_allowed = config.get("allowed_thinking_levels", list(THINKING_ORDER))
     if not isinstance(raw_allowed, list) or not raw_allowed:
@@ -175,6 +217,8 @@ def resolve_route(
                 clamped_from = thinking
                 thinking = max_thinking
 
+    permissions = resolve_permission_policy(config, entry if not used_fallback else None)
+
     return ResolvedRoute(
         member=normalized_member,
         backend=backend,
@@ -183,5 +227,8 @@ def resolve_route(
         clamped_from=clamped_from,
         used_fallback=used_fallback,
         timeout_seconds=timeout_seconds,
-        cli_output_format=cli_output_format,
+        stream_logs=stream_logs,
+        acp_sandbox=acp_sandbox,
+        cleanup_conversations=cleanup_conversations,
+        permissions=permissions,
     )

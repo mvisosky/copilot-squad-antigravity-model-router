@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 /**
- * Registers the repository's `squad_state` MCP server globally via `agy mcp add`
- * so headless `agy --print` subagent workers launched by
- * `squad-model-router` retain full access to `squad_state_*` and
- * `squad_decide` tools.
+ * Optional utility to register the repository's `squad_state` MCP server
+ * globally via `agy mcp add`.
+ *
+ * Under the unified ACP backend (`agy acp`), `squad-model-router` already
+ * attaches `squad_state` inline via `session/new` `mcpServers`, so running
+ * this script is only needed if you want `squad_state` registered globally
+ * for standalone `agy` sessions.
  *
  * Flags:
  *   --if-agy-present  Exit 0 cleanly when `agy` is not on PATH.

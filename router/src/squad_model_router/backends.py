@@ -1,30 +1,27 @@
-"""Async execution backends for Squad specialists (`cli` and optional `sdk`)."""
+"""Unified Agent Client Protocol (ACP) execution backend (`agy acp --stdio`)."""
 
 from __future__ import annotations
 
 import asyncio
-import inspect
 import json
 import os
 import shutil
-import sys
 import time
-import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from squad_model_router.config import ResolvedRoute
-from squad_model_router.mcp_discovery import McpServerSpec, discover_mcp_servers
+from squad_model_router.mcp_discovery import discover_mcp_servers, to_acp_mcp_servers
+from squad_model_router.policy import evaluate_permission
 
-_WINDOWS_MAX_PROMPT_CHARS = 24_000
-_SUBPROCESS_STREAM_LIMIT = 10 * 1024 * 1024  # 10 MB for large init/result NDJSON lines
+_SUBPROCESS_STREAM_LIMIT = 10 * 1024 * 1024  # 10 MB for large JSON-RPC lines
 
 
 @dataclass(frozen=True)
 class RunResult:
-    """Uniform output envelope returned by both CLI and SDK backends."""
+    """Uniform output envelope returned by the ACP backend."""
 
     output: str
     conversation_id: str | None = None
@@ -32,192 +29,106 @@ class RunResult:
     stderr: str = ""
     duration_ms: int = 0
     exit_code: int = 0
+    permission_denials: int = 0
+    conversation_cleaned: bool = False
 
 
-def _parse_cli_json_output(raw_stdout: str) -> tuple[str, str | None, dict[str, Any] | None]:
-    stripped = raw_stdout.strip()
-    if not stripped:
-        return "", None, None
+def _pick_permission_option(options: Any, *, allow: bool) -> str:
+    if isinstance(options, list):
+        target_token = "allow" if allow else "reject"
+        for opt in options:
+            if not isinstance(opt, dict):
+                continue
+            kind = str(opt.get("kind") or "").lower()
+            opt_id = opt.get("optionId")
+            if target_token in kind and opt_id:
+                return str(opt_id)
+        for opt in options:
+            if not isinstance(opt, dict):
+                continue
+            opt_id = str(opt.get("optionId") or "")
+            if allow and "allow" in opt_id.lower():
+                return opt_id
+            if not allow and ("deny" in opt_id.lower() or "reject" in opt_id.lower()):
+                return opt_id
+    return "allow" if allow else "deny"
 
+
+def _write_log_line(log_fh: Any, payload: dict[str, Any]) -> None:
+    if log_fh is None:
+        return
     try:
-        envelope = json.loads(stripped)
-    except json.JSONDecodeError:
-        return stripped, None, None
-
-    if not isinstance(envelope, dict):
-        return stripped, None, None
-
-    conversation_id = envelope.get("conversation_id") or envelope.get("conversationId")
-    usage = envelope.get("usage") if isinstance(envelope.get("usage"), dict) else None
-    for key in ("response", "text", "result", "output", "message"):
-        if key in envelope and envelope[key] is not None:
-            return str(envelope[key]), str(conversation_id) if conversation_id else None, usage
-
-    return stripped, str(conversation_id) if conversation_id else None, usage
+        log_fh.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        log_fh.flush()
+    except OSError:
+        pass
 
 
-async def _consume_stream_json(
-    proc: asyncio.subprocess.Process,
-    *,
-    on_event: Callable[[str], Awaitable[None]] | None = None,
-    stream_log_path: Path | None = None,
-) -> tuple[str, str | None, dict[str, Any] | None, str]:
-    """Read `agy --output-format stream-json` NDJSON lines, log live, and collect final output."""
-    assert proc.stdout is not None
-    assert proc.stderr is not None
-
-    log_fh = None
-    if stream_log_path is not None:
-        stream_log_path.parent.mkdir(parents=True, exist_ok=True)
-        log_fh = stream_log_path.open("a", encoding="utf-8", newline="\n")
-
-    stderr_task = asyncio.create_task(proc.stderr.read())
-    conversation_id: str | None = None
-    usage: dict[str, Any] | None = None
-    result_response: str | None = None
-    text_deltas: list[str] = []
-    raw_lines: list[str] = []
-    seen_transitions: set[tuple[Any, str, str]] = set()
-
+async def _terminate_process(proc: asyncio.subprocess.Process) -> None:
+    if proc.returncode is not None:
+        return
     try:
-        while True:
-            raw_bytes = await proc.stdout.readline()
-            if not raw_bytes:
-                break
-            line = raw_bytes.decode("utf-8", errors="replace")
-            if log_fh is not None:
-                log_fh.write(line)
-                log_fh.flush()
-
-            stripped = line.strip()
-            if not stripped:
-                continue
-            raw_lines.append(stripped)
-
-            try:
-                envelope = json.loads(stripped)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(envelope, dict):
-                continue
-
-            event = envelope.get("event")
-            if event == "init":
-                init_conv = envelope.get("conversation_id")
-                if init_conv:
-                    conversation_id = str(init_conv)
-                init_data = envelope.get("init") if isinstance(envelope.get("init"), dict) else {}
-                model_name = init_data.get("model") or "unknown"
-                if on_event is not None:
-                    await on_event(
-                        f"init model={model_name}"
-                        + (f" conversation_id={conversation_id}" if conversation_id else "")
-                    )
-            elif event == "step_update":
-                su = (
-                    envelope.get("step_update")
-                    if isinstance(envelope.get("step_update"), dict)
-                    else {}
-                )
-                if su.get("conversation_id"):
-                    conversation_id = str(su["conversation_id"])
-                if isinstance(su.get("usage"), dict):
-                    usage = su["usage"]
-                step_type = str(su.get("step_type") or "")
-                state = str(su.get("state") or "")
-                step_index = su.get("step_index")
-                delta = su.get("text_delta")
-                if isinstance(delta, str) and (step_type == "agent_response" or delta):
-                    text_deltas.append(delta)
-                if step_type and step_type != "user_input":
-                    key = (step_index, step_type, state)
-                    if key not in seen_transitions:
-                        seen_transitions.add(key)
-                        duration = su.get("duration_seconds")
-                        dur_suffix = (
-                            f" ({duration:.2f}s)"
-                            if state == "DONE" and isinstance(duration, (int, float))
-                            else ""
-                        )
-                        if on_event is not None:
-                            await on_event(
-                                f"step {step_index} [{step_type}] {state}{dur_suffix}"
-                            )
-            elif event == "result":
-                res = envelope.get("result") if isinstance(envelope.get("result"), dict) else {}
-                if res.get("conversation_id"):
-                    conversation_id = str(res["conversation_id"])
-                if isinstance(res.get("usage"), dict):
-                    usage = res["usage"]
-                if res.get("response") is not None:
-                    result_response = str(res["response"])
-                status = res.get("status") or "unknown"
-                num_turns = res.get("num_turns")
-                if on_event is not None:
-                    turns_suffix = f" turns={num_turns}" if num_turns is not None else ""
-                    await on_event(f"result status={status}{turns_suffix}")
-
-        stderr_bytes = await stderr_task
+        proc.terminate()
+    except ProcessLookupError:
+        return
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=5)
+    except asyncio.TimeoutError:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            return
         await proc.wait()
-    except BaseException:
-        if not stderr_task.done():
-            stderr_task.cancel()
-        raise
-    finally:
-        if log_fh is not None:
-            log_fh.close()
-
-    stderr_text = stderr_bytes.decode("utf-8", errors="replace")
-    if result_response is not None:
-        output = result_response
-    elif text_deltas:
-        output = "".join(text_deltas)
-    else:
-        output = "\n".join(raw_lines)
-    return output, conversation_id, usage, stderr_text
 
 
-async def run_via_cli(
+async def cleanup_conversation(
+    agy_bin: str,
+    session_id: str,
+    timeout_seconds: float = 15.0,
+) -> bool:
+    """Best-effort delete of an ephemeral ACP conversation via ``agy conversations clean``."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            agy_bin,
+            "conversations",
+            "clean",
+            "--yes",
+            session_id,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            await asyncio.wait_for(proc.communicate(), timeout=timeout_seconds)
+        except asyncio.TimeoutError:
+            await _terminate_process(proc)
+            return False
+        return proc.returncode == 0
+    except OSError:
+        return False
+
+
+async def run_via_acp(
     route: ResolvedRoute,
     prompt: str,
     workspace_dir: Path,
+    repo_root: Path,
     *,
     on_event: Callable[[str], Awaitable[None]] | None = None,
     stream_log_path: Path | None = None,
+    agy_bin_override: str | None = None,
 ) -> RunResult:
-    """Execute a Squad specialist via headless ``agy --print=<prompt>``."""
-    agy_bin = shutil.which("agy")
+    """Execute a Squad specialist via an ephemeral ``agy acp --stdio`` subprocess."""
+    agy_bin = agy_bin_override or shutil.which("agy")
     if not agy_bin:
         raise RuntimeError(
             "Antigravity CLI ('agy') was not found on PATH. "
             "Install it or rebuild inside the Dev Container."
         )
 
-    scratch_prompt_file: Path | None = None
-    cli_prompt = prompt
-    if sys.platform == "win32" and len(prompt) > _WINDOWS_MAX_PROMPT_CHARS:
-        scratch_dir = workspace_dir / ".squad" / ".scratch"
-        scratch_dir.mkdir(parents=True, exist_ok=True)
-        filename = f"prompt-{route.member}-{uuid.uuid4().hex[:12]}.md"
-        scratch_prompt_file = scratch_dir / filename
-        scratch_prompt_file.write_text(prompt, encoding="utf-8")
-        cli_prompt = (
-            f"Read and execute the full Squad specialist assignment stored at "
-            f"`.squad/.scratch/{filename}`. Follow the charter, decisions, "
-            f"and constraints strictly."
-        )
-
-    cmd = [
-        agy_bin,
-        "--model",
-        route.model,
-        "--effort",
-        route.thinking.lower(),
-        "--output-format",
-        route.cli_output_format,
-        "--dangerously-skip-permissions",
-        f"--print={cli_prompt}",
-    ]
+    cmd = [agy_bin, "acp", "--stdio", "--include-default-customizations=false"]
+    if route.acp_sandbox:
+        cmd.append("--sandbox")
 
     try:
         current_depth = int(os.environ.get("SQUAD_ROUTER_DEPTH", "0") or 0)
@@ -230,202 +141,275 @@ async def run_via_cli(
         "SQUAD_ROUTER_DEPTH": str(current_depth + 1),
     }
 
+    acp_mcp_servers = to_acp_mcp_servers(discover_mcp_servers(repo_root))
+
+    log_fh = None
+    if stream_log_path is not None:
+        stream_log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_fh = stream_log_path.open("a", encoding="utf-8", newline="\n")
+
     start = time.monotonic()
+    proc: asyncio.subprocess.Process | None = None
+    stderr_task: asyncio.Task[bytes] | None = None
+    session_id: str | None = None
+    usage: dict[str, Any] | None = None
+    output_chunks: list[str] = []
+    seen_tool_states: set[tuple[str, str]] = set()
+    permission_denials = 0
+    stderr_text = ""
+    run_succeeded = False
+    conversation_cleaned = False
+
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
-            stdin=asyncio.subprocess.DEVNULL,
+            stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=str(workspace_dir),
             env=child_env,
             limit=_SUBPROCESS_STREAM_LIMIT,
         )
+        assert proc.stdin is not None
+        assert proc.stdout is not None
+        assert proc.stderr is not None
+
+        stderr_task = asyncio.create_task(proc.stderr.read())
+        next_req_id = 0
+
+        async def send(obj: dict[str, Any]) -> None:
+            assert proc is not None and proc.stdin is not None
+            proc.stdin.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
+            await proc.stdin.drain()
+
+        async def request(method: str, params: dict[str, Any]) -> dict[str, Any]:
+            nonlocal next_req_id, permission_denials
+            next_req_id += 1
+            req_id = next_req_id
+            await send({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
+
+            while True:
+                raw_bytes = await proc.stdout.readline()  # type: ignore[union-attr]
+                if not raw_bytes:
+                    raise RuntimeError(
+                        f"agy acp closed stdout unexpectedly while waiting for '{method}' "
+                        f"(member='{route.member}')."
+                    )
+                line = raw_bytes.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
+                try:
+                    msg = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+
+                _write_log_line(log_fh, msg)
+
+                # Server -> client JSON-RPC request
+                if "method" in msg and "id" in msg:
+                    srv_method = msg.get("method")
+                    srv_id = msg.get("id")
+                    if srv_method == "session/request_permission":
+                        srv_params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+                        tool_call = (
+                            srv_params.get("toolCall")
+                            if isinstance(srv_params.get("toolCall"), dict)
+                            else {}
+                        )
+                        decision = evaluate_permission(
+                            tool_call, route.permissions, workspace_dir, repo_root
+                        )
+                        if not decision.allow:
+                            permission_denials += 1
+                        option_id = _pick_permission_option(
+                            srv_params.get("options"), allow=decision.allow
+                        )
+                        tool_label = str(
+                            tool_call.get("name") or tool_call.get("title") or "unknown"
+                        )
+                        _write_log_line(
+                            log_fh,
+                            {
+                                "_router_event": "permission",
+                                "tool": tool_label,
+                                "allow": decision.allow,
+                                "reason": decision.reason,
+                                "option_id": option_id,
+                            },
+                        )
+                        if on_event is not None:
+                            verdict = "allow" if decision.allow else "deny"
+                            await on_event(
+                                f"permission {verdict} {tool_label} ({decision.reason})"
+                            )
+                        await send(
+                            {
+                                "jsonrpc": "2.0",
+                                "id": srv_id,
+                                "result": {
+                                    "outcome": {
+                                        "outcome": "selected",
+                                        "optionId": option_id,
+                                    }
+                                },
+                            }
+                        )
+                    else:
+                        await send(
+                            {
+                                "jsonrpc": "2.0",
+                                "id": srv_id,
+                                "error": {
+                                    "code": -32601,
+                                    "message": f"Method not found: {srv_method}",
+                                },
+                            }
+                        )
+                    continue
+
+                # Streaming notifications
+                if msg.get("method") == "session/update":
+                    params_obj = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+                    upd = params_obj.get("update") if isinstance(params_obj.get("update"), dict) else {}
+                    upd_type = str(upd.get("sessionUpdate") or "")
+                    if upd_type == "agent_message_chunk":
+                        content = upd.get("content") if isinstance(upd.get("content"), dict) else {}
+                        if content.get("type") == "text" and isinstance(content.get("text"), str):
+                            output_chunks.append(content["text"])
+                    elif upd_type in {"tool_call", "tool_call_update"}:
+                        tc_id = str(upd.get("toolCallId") or "")
+                        tc_status = str(upd.get("status") or "")
+                        tc_key = (tc_id, tc_status)
+                        if tc_id and tc_status and tc_key not in seen_tool_states:
+                            seen_tool_states.add(tc_key)
+                            tc_name = str(upd.get("name") or upd.get("title") or "tool")
+                            if on_event is not None:
+                                await on_event(f"tool [{tc_name}] {tc_status}")
+                    continue
+
+                # Response to our request
+                if msg.get("id") == req_id:
+                    if "error" in msg and msg["error"] is not None:
+                        raise RuntimeError(
+                            f"agy acp error in '{method}' for member '{route.member}': {msg['error']}"
+                        )
+                    res = msg.get("result")
+                    return res if isinstance(res, dict) else {}
+
+        async def _execute_session() -> None:
+            nonlocal session_id, usage
+            await request(
+                "initialize",
+                {
+                    "protocolVersion": 1,
+                    "clientCapabilities": {},
+                    "clientInfo": {"name": "squad-model-router", "version": "0.2.0"},
+                },
+            )
+            new_res = await request(
+                "session/new",
+                {
+                    "cwd": str(workspace_dir),
+                    "mcpServers": acp_mcp_servers,
+                },
+            )
+            raw_sid = new_res.get("sessionId")
+            if not raw_sid:
+                raise RuntimeError(
+                    f"agy acp session/new did not return sessionId for member '{route.member}'."
+                )
+            session_id = str(raw_sid)
+
+            await request(
+                "session/set_config_option",
+                {"sessionId": session_id, "configId": "model", "value": route.model},
+            )
+            await request(
+                "session/set_config_option",
+                {
+                    "sessionId": session_id,
+                    "configId": "thought_level",
+                    "value": route.thinking.lower(),
+                },
+            )
+            await request(
+                "session/set_config_option",
+                {"sessionId": session_id, "configId": "mode", "value": "default"},
+            )
+
+            if on_event is not None:
+                await on_event(
+                    f"session {session_id} model={route.model} thinking={route.thinking} "
+                    f"permission_mode={route.permissions.mode}"
+                )
+
+            prompt_res = await request(
+                "session/prompt",
+                {
+                    "sessionId": session_id,
+                    "prompt": [{"type": "text", "text": prompt}],
+                },
+            )
+            if isinstance(prompt_res.get("usage"), dict):
+                usage = prompt_res["usage"]
+            stop_reason = prompt_res.get("stopReason") or "end_turn"
+            if on_event is not None:
+                await on_event(
+                    f"result stopReason={stop_reason} permission_denials={permission_denials}"
+                )
+            nonlocal run_succeeded
+            run_succeeded = True
 
         try:
-            if route.cli_output_format == "stream-json":
-                output, conversation_id, usage, stderr_text = await asyncio.wait_for(
-                    _consume_stream_json(
-                        proc,
-                        on_event=on_event,
-                        stream_log_path=stream_log_path,
-                    ),
-                    timeout=route.timeout_seconds,
-                )
-            else:
-                stdout_bytes, stderr_bytes = await asyncio.wait_for(
-                    proc.communicate(),
-                    timeout=route.timeout_seconds,
-                )
-                stdout_text = stdout_bytes.decode("utf-8", errors="replace")
-                stderr_text = stderr_bytes.decode("utf-8", errors="replace")
-                output, conversation_id, usage = _parse_cli_json_output(stdout_text)
+            await asyncio.wait_for(_execute_session(), timeout=route.timeout_seconds)
         except asyncio.TimeoutError as exc:
-            proc.kill()
-            await proc.wait()
+            if session_id is not None:
+                try:
+                    await send(
+                        {
+                            "jsonrpc": "2.0",
+                            "method": "session/cancel",
+                            "params": {"sessionId": session_id},
+                        }
+                    )
+                except OSError:
+                    pass
+            await _terminate_process(proc)
             raise TimeoutError(
-                f"agy --print timed out after {route.timeout_seconds}s for member '{route.member}'."
+                f"agy acp timed out after {route.timeout_seconds}s for member '{route.member}'."
             ) from exc
     finally:
-        if scratch_prompt_file is not None:
+        if proc is not None:
+            await _terminate_process(proc)
+        if stderr_task is not None:
             try:
-                scratch_prompt_file.unlink(missing_ok=True)
-            except OSError:
-                pass
+                stderr_bytes = await asyncio.wait_for(stderr_task, timeout=2)
+                stderr_text = stderr_bytes.decode("utf-8", errors="replace")
+            except (asyncio.TimeoutError, asyncio.CancelledError, OSError):
+                stderr_task.cancel()
+        if log_fh is not None:
+            log_fh.close()
+
+        should_clean = session_id is not None and (
+            route.cleanup_conversations == "always"
+            or (route.cleanup_conversations == "on_success" and run_succeeded)
+        )
+        if should_clean and session_id is not None:
+            conversation_cleaned = await cleanup_conversation(agy_bin, session_id)
+            if on_event is not None:
+                status_word = "ok" if conversation_cleaned else "failed"
+                await on_event(f"cleanup conversation {session_id} {status_word}")
 
     duration_ms = int((time.monotonic() - start) * 1000)
-    exit_code = proc.returncode or 0
-
-    if exit_code != 0:
-        err_excerpt = stderr_text.strip() or output.strip() or f"exit code {exit_code}"
-        raise RuntimeError(
-            f"agy --print exited with code {exit_code} for member '{route.member}': {err_excerpt}"
-        )
-
     return RunResult(
-        output=output,
-        conversation_id=conversation_id,
+        output="".join(output_chunks).strip(),
+        conversation_id=session_id,
         usage=usage,
         stderr=stderr_text,
         duration_ms=duration_ms,
-        exit_code=exit_code,
-    )
-
-
-def _filter_supported_kwargs(callable_obj: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
-    try:
-        sig = inspect.signature(callable_obj)
-    except (TypeError, ValueError):
-        return kwargs
-    params = sig.parameters
-    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
-        return kwargs
-    return {k: v for k, v in kwargs.items() if k in params}
-
-
-def _to_sdk_mcp_servers(specs: list[McpServerSpec], sdk_mod: Any) -> list[Any]:
-    stdio_cls = getattr(sdk_mod, "McpStdioServer", None)
-    http_cls = getattr(sdk_mod, "McpStreamableHttpServer", None)
-    servers: list[Any] = []
-
-    for spec in specs:
-        if spec.transport == "stdio" and stdio_cls is not None and spec.command:
-            kwargs = _filter_supported_kwargs(
-                stdio_cls,
-                {
-                    "name": spec.name,
-                    "command": spec.command,
-                    "args": list(spec.args),
-                    "env": spec.env or None,
-                    "cwd": spec.cwd,
-                },
-            )
-            servers.append(stdio_cls(**{k: v for k, v in kwargs.items() if v is not None}))
-        elif spec.transport == "http" and http_cls is not None and spec.url:
-            kwargs = _filter_supported_kwargs(
-                http_cls,
-                {
-                    "name": spec.name,
-                    "url": spec.url,
-                    "headers": spec.headers or None,
-                },
-            )
-            servers.append(http_cls(**{k: v for k, v in kwargs.items() if v is not None}))
-    return servers
-
-
-async def run_via_sdk(
-    route: ResolvedRoute,
-    prompt: str,
-    workspace_dir: Path,
-    repo_root: Path,
-) -> RunResult:
-    """Execute a Squad specialist via the optional ``google-antigravity`` Python SDK."""
-    try:
-        import google.antigravity as ag_sdk
-        from google.antigravity import (
-            Agent,
-            CapabilitiesConfig,
-            GeminiAPIEndpoint,
-            GeminiModelOptions,
-            LocalAgentConfig,
-            ModelTarget,
-            ThinkingLevel,
-        )
-    except ImportError as exc:
-        raise RuntimeError(
-            "Optional 'google-antigravity' SDK is not installed. "
-            "Run with `uvx --with google-antigravity --from <plugin>/router "
-            "squad-model-router` or switch `.squad/routing.json` "
-            "back to `\"backend\": \"cli\"`."
-        ) from exc
-
-    if route.thinking == "XHIGH":
-        sdk_thinking = getattr(
-            ThinkingLevel,
-            "EXTRA_HIGH",
-            getattr(ThinkingLevel, "EXTRA", ThinkingLevel.HIGH),
-        )
-    else:
-        sdk_thinking = getattr(ThinkingLevel, route.thinking, ThinkingLevel.MEDIUM)
-
-    use_vertex = (
-        not bool(os.environ.get("GEMINI_API_KEY"))
-        or os.environ.get("GOOGLE_GENAI_USE_VERTEXAI", "").strip() == "1"
-    )
-
-    discovered = discover_mcp_servers(repo_root)
-    types_mod = getattr(ag_sdk, "types", ag_sdk)
-    sdk_mcp_servers = _to_sdk_mcp_servers(discovered, types_mod)
-
-    model_target = ModelTarget(
-        name=route.model,
-        endpoint=GeminiAPIEndpoint(
-            options=GeminiModelOptions(thinking_level=sdk_thinking)
-        ),
-    )
-
-    config_kwargs = _filter_supported_kwargs(
-        LocalAgentConfig,
-        {
-            "model": model_target,
-            "capabilities": CapabilitiesConfig(),
-            "mcp_servers": sdk_mcp_servers,
-            "working_directory": str(workspace_dir),
-            "cwd": str(workspace_dir),
-            "vertex": use_vertex,
-        },
-    )
-    config = LocalAgentConfig(**config_kwargs)
-
-    start = time.monotonic()
-    chunks: list[str] = []
-    usage: dict[str, Any] | None = None
-    conversation_id: str | None = None
-
-    async with Agent(config) as agent:
-        response = await asyncio.wait_for(
-            agent.chat(prompt),
-            timeout=route.timeout_seconds,
-        )
-        if hasattr(response, "__aiter__"):
-            async for token in response:
-                chunks.append(str(token))
-        else:
-            chunks.append(str(response))
-
-        conv_attr = getattr(response, "conversation_id", None)
-        if conv_attr:
-            conversation_id = str(conv_attr)
-        usage_attr = getattr(response, "usage", None)
-        if isinstance(usage_attr, dict):
-            usage = usage_attr
-
-    duration_ms = int((time.monotonic() - start) * 1000)
-    return RunResult(
-        output="".join(chunks).strip(),
-        conversation_id=conversation_id,
-        usage=usage,
-        duration_ms=duration_ms,
         exit_code=0,
+        permission_denials=permission_denials,
+        conversation_cleaned=conversation_cleaned,
     )

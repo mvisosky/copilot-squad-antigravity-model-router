@@ -1,9 +1,9 @@
 # Dev Container Samples
 
-Two ready-to-use Dev Container templates for running Copilot Squad + Google Antigravity CLI (`agy`) with `squad-model-router`:
+Two ready-to-use Dev Container templates for running Copilot Squad + Google Antigravity (`agy acp`) with `squad-model-router`:
 
-- [`devcontainer.json`](./devcontainer.json) — **Option 1 (Recommended for trusted repos):** Disables `agy`'s nested Linux terminal sandbox inside Docker (`enableTerminalSandbox: false`) and keeps Docker's default seccomp/capability boundary intact.
-- [`devcontainer.sandbox-enabled.json`](./devcontainer.sandbox-enabled.json) — **Option 2 (Nested sandbox enabled):** Grants `SYS_ADMIN` and relaxes seccomp/AppArmor so `agy`'s inner Linux sandbox can run inside the container.
+- [`devcontainer.json`](./devcontainer.json) — **Option 1 (Default docker boundary):** Disables `agy`'s nested Linux terminal sandbox inside Docker (`enableTerminalSandbox: false`) and keeps Docker's default seccomp/capability boundary intact. Pair with the ACP permission policy gate in `.squad/routing.json` and, for untrusted repos or dependencies, container-level egress firewalling.
+- [`devcontainer.sandbox-enabled.json`](./devcontainer.sandbox-enabled.json) — **Option 2 (Nested sandbox enabled):** Grants `SYS_ADMIN` and relaxes seccomp/AppArmor so `agy`'s inner Linux sandbox can run inside the container. Set `"acp_sandbox": true` in `.squad/routing.json` (or `SQUAD_ACP_SANDBOX=1`) so spawned `agy acp` workers also pass `--sandbox`.
 
 Both use:
 - `ghcr.io/mvisosky/devcontainer-features/antigravity-cli:1`
@@ -18,21 +18,24 @@ When `agy` runs a shell command on Linux, it re-execs `/usr/local/bin/agy` as a 
 Command failed to run: fork/exec /usr/local/bin/agy: operation not permitted.
 ```
 
-## Security Trade-Offs
+## Security Trade-Offs & Defense in Depth
 
-| Option | Container → Host Boundary | Inside Container |
+Under the unified **ACP (`agy acp`)** backend, `squad-model-router` no longer uses `--dangerously-skip-permissions`. Every specialist tool call passes through `session/request_permission`, enforcing `.squad/routing.json`'s `permissions` policy (`protected_path_patterns`, `denied_command_patterns`, `allow_bypass_sandbox: false`, workspace-only writes, optional `read_only`, `allowed_command_prefixes`, `allowed_write_paths`).
+
+| Layer | Option 1 (`devcontainer.json`) | Option 2 (`devcontainer.sandbox-enabled.json` + `"acp_sandbox": true`) |
 |---|---|---|
-| **Option 1 (`devcontainer.json`)** | Stronger (default Docker seccomp & no `SYS_ADMIN`) | Commands (including headless `--dangerously-skip-permissions` workers) have full container-user access (network, `~/.gemini/`, forwarded SSH agent, env vars). |
-| **Option 2 (`devcontainer.sandbox-enabled.json`)** | Relaxed (`SYS_ADMIN`, `seccomp=unconfined`, `apparmor=unconfined`) | `agy`'s inner terminal sandbox stays active. |
+| **Container → Host boundary** | Stronger (default Docker seccomp & no `SYS_ADMIN`) | Relaxed (`SYS_ADMIN`, `seccomp=unconfined`, `apparmor=unconfined`) |
+| **ACP Policy Gate** | Active (`session/request_permission`) | Active (`session/request_permission`) |
+| **Inner OS Terminal Sandbox** | Disabled (`enableTerminalSandbox: false`) | Enabled (`--sandbox` on ACP workers) |
 
-Use Option 1 for trusted repositories you actively develop (avoid passing production secrets into the container). Use Option 2 if you specifically need `agy`'s inner sandbox active.
+> **Important:** Do not pass sensitive Windows host secrets into the container unless required. For untrusted repositories or dependencies, add **container-level egress firewalling** (a Squid allowlist proxy sidecar attached to an `internal: true` Docker network) so even approved commands like `mvn test` or `npm test` cannot reach arbitrary external hosts.
 
 ## Blank-Slate vs. Existing Squad Repo
 
 There is no chicken-and-egg issue when starting a Dev Container on a repo before Squad has been initialized:
 
 1. **Container boot (before Squad is initialized):** `postCreateCommand` checks `if [ -f ".agents/agents/squad.md" ]`, so it skips `bootstrap-squad-repo.mjs` cleanly while still installing the plugin and configuring `agy` settings.
-2. **When you run `squad init` / `squad cast`:** The plugin's `PostToolUse` hook automatically creates `.squad/routing.json` (with universal defaults + built-ins), patches `.agents/agents/squad.md`, and appends newly cast members from `.squad/team.md` using role-based starting routes.
+2. **When you run `squad init` / `squad cast`:** The plugin's `PostToolUse` hook automatically creates `.squad/routing.json` (with universal defaults + built-ins + ACP `permissions`), patches `.agents/agents/squad.md`, and appends newly cast members from `.squad/team.md` using role-based starting routes.
 3. **If you run `squad init` / `squad cast` manually in a terminal:** Run `bootstrap-squad-repo.mjs` (or `sync-routing-members.mjs`) afterward to catch up idempotently.
 
 ## Using Local Plugin Scripts Instead of GitHub URL

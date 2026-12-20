@@ -1,7 +1,9 @@
 {
   "version": 1,
-  "backend": "cli",
-  "cli_output_format": "stream-json",
+  "backend": "acp",
+  "stream_logs": true,
+  "acp_sandbox": false,
+  "cleanup_conversations": true,
   "timeout_seconds": 600,
   "allowed_thinking_levels": [
     "LOW",
@@ -13,6 +15,32 @@
     "gemini-4-carbon": {
       "max_thinking": "HIGH"
     }
+  },
+  "permissions": {
+    "mode": "policy",
+    "allow_bypass_sandbox": false,
+    "allow_shell": true,
+    "allow_writes": true,
+    "allow_outside_workspace_writes": false,
+    "protected_path_patterns": [
+      ".squad/casting/**",
+      "**/.env",
+      "**/.env.*",
+      "**/.ssh/**",
+      "**/.gemini/**",
+      "**/.git-credentials",
+      "**/.aws/**",
+      "**/.kube/**"
+    ],
+    "denied_command_patterns": [
+      "\\b(curl|wget|nc|ncat|netcat|socat|telnet|ftp|scp|sftp|rsync)\\b",
+      "\\b(Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\\b",
+      "\\b(printenv|export\\s+-p|Get-ChildItem\\s+Env:)\\b",
+      "(?:^|[\\s;|&(])env(?:$|[\\s;|&)])",
+      "\\.env\\b|\\.ssh\\b|\\.gemini\\b|\\.git-credentials\\b"
+    ],
+    "allowed_command_prefixes": [],
+    "allowed_write_paths": []
   },
   "default": {
     "model": "gemini-4-hydrogen",
