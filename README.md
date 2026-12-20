@@ -294,13 +294,25 @@ See [`examples/devcontainer/README.md`](./examples/devcontainer/README.md) for s
 
 ---
 
-## Switching to the Optional `"sdk"` Backend
+## Choosing a Backend (`"cli"` vs. `"sdk"`)
 
-To run via the `google-antigravity` Python SDK instead of `agy --print`:
+The top-level `"backend"` field in `.squad/routing.json` is the **sole deterministic switch** between backends (defaults to `"cli"` if omitted). The router **never** auto-detects or silently falls back between `"cli"` and `"sdk"` — if `agy` is missing in `"cli"` mode or `google-antigravity` is missing in `"sdk"` mode, it raises an explicit error so you never accidentally switch auth or billing paths.
+
+| | `"cli"` *(default)* | `"sdk"` *(optional)* |
+|---|---|---|
+| **Auth / Billing** | Google AI subscription (`agy login`) | `GEMINI_API_KEY` or Vertex AI ADC |
+| **Requires `agy` CLI?** | Yes (on `PATH`) | No |
+| **Live `stream-json` logs** | Yes (`.squad/logs/runs/<run_id>-<member>.jsonl`) | No (returns final output + audit summary) |
+| **How `squad_state` attaches** | Globally registered (`agy mcp add squad_state ...`) | Discovered & attached directly from workspace configs |
+| **Best for** | Local dev, Dev Containers, subscription usage | CI/CD, API-key / Vertex AI, or App-only setups without `agy` CLI |
+
+### Switching to `"sdk"`
 
 1. Set `"backend": "sdk"` in `.squad/routing.json`.
 2. Add `"--with", "google-antigravity"` before `"squad-model-router"` in `mcp_config.json` (and update the portable launcher in `scripts/patch-squad-adapter.mjs` if using `.agents/agents/squad.md`).
-3. Provide either `GEMINI_API_KEY` or Google Cloud Vertex AI Application Default Credentials (`gcloud auth application-default login`).
+3. Configure SDK authentication (precedence):
+   - **`GEMINI_API_KEY` set** (and `GOOGLE_GENAI_USE_VERTEXAI` ≠ `"1"`) → Gemini Developer API (`vertex=False`).
+   - **`GEMINI_API_KEY` unset** or **`GOOGLE_GENAI_USE_VERTEXAI=1`** → Google Cloud Vertex AI Application Default Credentials (`vertex=True`, e.g., `gcloud auth application-default login`).
 
 The SDK backend automatically attaches discovered MCP servers (`squad_state`, etc.) while excluding all `squad_*_router` variants to prevent recursion.
 

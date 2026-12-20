@@ -7,7 +7,7 @@ description: Bootstraps and verifies squad-model-router for any Copilot Squad re
 
 Use this skill when setting up `squad-model-router` in a new, blank-slate, or upgraded Copilot Squad repository on **Google Antigravity App (Desktop / IDE)** or **Google Antigravity CLI (`agy`)**.
 
-> **Note:** Both App and CLI share this plugin, rules, skills, hooks, and MCP config. Even when running sessions in Antigravity App, the default `"backend": "cli"` dispatches specialists via headless `agy --print` and requires `agy` on `PATH` (or switch `.squad/routing.json` to `"backend": "sdk"`).
+> **Note:** Both App and CLI share this plugin, rules, skills, hooks, and MCP config. The top-level `"backend"` field in `.squad/routing.json` (`"cli"` default vs. `"sdk"`) is an explicit switch with **no silent fallback** between them. Even when running sessions in Antigravity App, `"backend": "cli"` dispatches specialists via headless `agy --print` and requires `agy` on `PATH` (or switch to `"backend": "sdk"`, which uses `GEMINI_API_KEY` unless `GOOGLE_GENAI_USE_VERTEXAI=1` or unset → Vertex AI ADC).
 
 ## Quick Setup (Recommended)
 
