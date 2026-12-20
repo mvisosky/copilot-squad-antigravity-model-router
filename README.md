@@ -21,6 +21,22 @@ This plugin solves that by giving each Squad specialist its own pinned Gemini mo
 - **Uses your Google AI subscription out of the box:** Dispatches via headless `agy --print` with zero `GEMINI_API_KEY` required, while still supporting an optional `google-antigravity` SDK backend for API key or Vertex AI ADC setups.
 - **Clean context, concurrency, and guardrails:** Gives every specialist a fresh context (charter + `.squad/decisions.md` + task), supports safe concurrent dispatch, blocks nested subagent recursion (`SQUAD_SUBAGENT_ACTIVE=1`), records live two-phase JSONL audit logs (`.squad/logs/routing-audit.jsonl`), auto-discovers cast members from `.squad/team.md`, and preserves patches across `squad upgrade` via a `PostToolUse` hook.
 
+```mermaid
+flowchart LR
+    subgraph Before["Default Squad on Antigravity (invoke_subagent)"]
+        C1["Squad Coordinator"] --> I1["invoke_subagent (self)"]
+        I1 --> S1["All Specialists - Single Inherited Model & Effort"]
+    end
+
+    subgraph After["With squad-model-router (MCP)"]
+        C2["Squad Coordinator"] --> R["run_squad_agent (.squad/routing.json)"]
+        R --> A["Lead / Architect - gemini-4-carbon (HIGH)"]
+        R --> B["Backend / Frontend - gemini-4-neon (HIGH / XHIGH)"]
+        R --> D["DevOps / Infra - gemini-4-hydrogen (HIGH)"]
+        R --> Q["QA / Scribe - gemini-helium (MEDIUM / LOW)"]
+    end
+```
+
 ### Why Not Just Charter Model Notes + `ModelTierConfig`?
 
 You *can* approximate per-member routing natively using `.squad/agents/<member>/charter.md` model notes and Antigravity's `ModelTierConfig` aliases, but with real trade-offs:
@@ -31,20 +47,32 @@ You *can* approximate per-member routing natively using `.squad/agents/<member>/
 
 ## How It Works
 
-```text
-Squad Coordinator (agy --agent squad / Antigravity App)
-  │
-  │  run_squad_agent(member, task, decisions?, workspace_dir?, model_override?, thinking_override?)
-  ▼
-squad-model-router (FastMCP stdio server via uvx)
-  ├── Loads .squad/routing.json (+ carbon HIGH cap & overrides)
-  ├── Assembles clean prompt: charter.md + .squad/decisions.md + task
-  ├── Checks recursion guard (SQUAD_SUBAGENT_ACTIVE=1)
-  ├── Writes live JSONL events → .squad/logs/routing-audit.jsonl
-  ├── Emits FastMCP ctx.info / progress + stderr logs
-  │
-  ├── "cli" backend (default): agy --print=<prompt> --model <slug> --effort <level> --output-format stream-json --dangerously-skip-permissions
-  └── "sdk" backend (optional): google-antigravity SDK (Agent + ModelTarget + ThinkingLevel)
+```mermaid
+sequenceDiagram
+    participant Coord as Squad Coordinator
+    participant Router as squad-model-router (MCP)
+    participant Logs as .squad/logs/
+    participant Worker as Specialist (agy --print / SDK)
+    participant State as squad_state MCP
+
+    Coord->>Coord: Announce pinned model & thinking level
+    Coord->>Router: run_squad_agent(member, task, decisions)
+    Router->>Router: Resolve routing.json + Carbon HIGH cap
+    Router->>Router: Assemble prompt (charter.md + decisions)
+    Router->>Logs: Append "started" event (routing-audit.jsonl)
+    Router->>Worker: Spawn with SQUAD_SUBAGENT_ACTIVE=1
+
+    loop stream-json mode (default)
+        Worker-->>Router: NDJSON event (init / step_update / result)
+        Router-->>Logs: Flush raw event (runs/<run_id>-<member>.jsonl)
+        Router-->>Coord: Live milestone via ctx.info / stderr
+    end
+
+    Worker->>State: squad_state_* / squad_decide
+    State-->>Worker: Persisted to configured StorageProvider
+    Worker-->>Router: Final response + usage + conversation_id
+    Router->>Logs: Append "completed" event (routing-audit.jsonl)
+    Router-->>Coord: Routing header + specialist response
 ```
 
 ---
@@ -233,6 +261,26 @@ This plugin's `hooks.json` registers a `PostToolUse` hook matching `run_command`
 2. **`squad init`:** Creates universal `.squad/routing.json` (`default` + built-ins) and patches `.agents/agents/squad.md`.
 3. **`squad cast` / `squad client sync`:** Reads `.squad/team.md` and appends only newly cast members with role-based starting routes into `.squad/routing.json` without overwriting existing entries.
 4. **`squad upgrade`:** Re-applies the `.agents/agents/squad.md` frontmatter and dispatch adapter patch.
+
+```mermaid
+flowchart TD
+    Boot["Dev Container / Machine Setup"] --> Install["Install squad-model-router plugin"]
+    Install --> Check{"Is .agents/agents/squad.md present?"}
+    Check -- "No (blank slate)" --> Skip["Skip repo bootstrap cleanly"]
+    Check -- "Yes (existing Squad)" --> Bootstrap["Run bootstrap-squad-repo.mjs"]
+
+    Skip --> Init["User runs squad init --client antigravity"]
+    Init --> Hook1["PostToolUse hook fires"]
+    Hook1 --> Defaults["Create universal routing.json (default + 4 built-ins) & patch squad.md"]
+
+    Defaults --> Cast["User / Init Mode runs squad cast + client sync"]
+    Bootstrap --> Cast
+    Cast --> Hook2["PostToolUse hook syncs team.md"]
+    Hook2 --> Sync["Append new cast members by role (preserve customizations)"]
+
+    Sync --> Upgrade["Later: squad upgrade"]
+    Upgrade --> Hook3["PostToolUse hook re-patches squad.md"]
+```
 
 If you run `squad init` or `squad cast` manually in a terminal (outside agent hooks), catch up anytime with:
 
