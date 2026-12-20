@@ -366,6 +366,60 @@ The SDK backend automatically attaches discovered MCP servers (`squad_state`, et
 
 ---
 
+## Uninstall & Revert
+
+> **Order matters:** Uninstall or disable the `squad-model-router` plugin **before** restoring `.agents/agents/squad.md` (or running `npx squad upgrade --client antigravity` / `squad client sync`). Otherwise the plugin's `PostToolUse` hook will automatically re-patch `squad.md`.
+
+### One-Command Revert (Recommended)
+
+From the root of the target Squad repository:
+
+```bash
+# macOS / Linux / Dev Container (uninstalled plugin first, then reverts repo)
+node ~/.gemini/config/plugins/squad-model-router/scripts/uninstall-squad-repo.mjs --uninstall-plugin
+```
+
+```powershell
+# Windows PowerShell
+node "$env:USERPROFILE\.gemini\config\plugins\squad-model-router\scripts\uninstall-squad-repo.mjs" --uninstall-plugin
+```
+
+Optional flags:
+
+| Flag | Behavior |
+|---|---|
+| `--dry-run` | Print planned actions without modifying files or running destructive `agy` commands. |
+| `--uninstall-plugin` | Run `agy plugin uninstall <name>` first, before reverting `.agents/agents/squad.md`. |
+| `--keep-routing` | Preserve `.squad/routing.json`. |
+| `--keep-logs` | Preserve `.squad/logs/` and `.squad/.scratch/`. |
+| `--keep-gitignore` | Leave `.gitignore` untouched. |
+| `--remove-mcp` | Also run `agy mcp remove squad_state` if registered globally (kept by default since it is harmless and may be shared across Squad repos). |
+| `--if-agy-present` | Skip `agy` CLI steps cleanly (exit `0`) when `agy` is not on `PATH`. |
+| `--repo <dir>` | Explicit target repository root override (default: cwd). |
+
+### Manual Step-by-Step Revert
+
+1. **Uninstall the plugin first** (stops the MCP server, rules, and `PostToolUse` hook):
+   ```bash
+   agy plugin uninstall squad-model-router
+   ```
+   *(If installed workspace-locally, delete `.agents/plugins/squad-model-router/`.)*
+2. **Restore stock `.agents/agents/squad.md`:**
+   ```bash
+   npx squad upgrade --client antigravity
+   # or if Squad was already committed before bootstrapping:
+   git checkout -- .agents/agents/squad.md
+   ```
+3. **Remove repo-local router artifacts:**
+   - Delete `.squad/routing.json`, `.squad/logs/`, and `.squad/.scratch/`.
+   - Remove the `# Squad model router runtime artifacts`, `.squad/logs/`, and `.squad/.scratch/` lines from `.gitignore`.
+4. **Optional cleanup:**
+   - Run `agy mcp remove squad_state` if you no longer need `squad_state` registered globally.
+   - If you updated `## Model` notes in any `.squad/agents/*/charter.md`, revert those manually if desired.
+   - Leave `"enableTerminalSandbox": false` in `~/.gemini/antigravity-cli/settings.json` if you still run `agy` inside Docker Dev Containers without `SYS_ADMIN`.
+
+---
+
 ## Repository Structure
 
 ```text
@@ -386,7 +440,8 @@ copilot-squad-antigravity-model-router/
 │   ├── patch-squad-adapter.mjs              # Idempotent squad.md frontmatter + adapter patcher
 │   ├── register-squad-mcp.mjs               # Global squad_state registration via agy mcp add
 │   ├── configure-agy-settings.mjs           # Sets enableTerminalSandbox=false safely
-│   └── install-router-plugin.mjs            # Idempotent plugin installer / updater (--force)
+│   ├── install-router-plugin.mjs            # Idempotent plugin installer / updater (--force)
+│   └── uninstall-squad-repo.mjs             # Cleanly uninstalls plugin & reverts repo
 ├── templates/
 │   ├── routing.default.json                 # Universal starter (default + 4 built-ins)
 │   ├── antigravity-dispatch-adapter.md      # Dispatch adapter block for squad.md
@@ -429,6 +484,7 @@ node --check scripts/register-squad-mcp.mjs
 node --check scripts/configure-agy-settings.mjs
 node --check scripts/install-router-plugin.mjs
 node --check scripts/bootstrap-squad-repo.mjs
+node --check scripts/uninstall-squad-repo.mjs
 
 # Strict Antigravity plugin validation
 agy plugin validate --strict .

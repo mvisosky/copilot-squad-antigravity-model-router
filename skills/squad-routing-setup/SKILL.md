@@ -70,3 +70,13 @@ If a member is ever invoked before syncing, `squad-model-router` gracefully fall
    agy plugin list
    agy mcp list
    ```
+
+## Uninstall & Revert
+
+Uninstall or disable `squad-model-router` **before** reverting `.agents/agents/squad.md` (or running `squad upgrade` / `squad client sync`) so the `PostToolUse` hook does not re-patch `squad.md`:
+
+```bash
+node <plugin-dir>/scripts/uninstall-squad-repo.mjs --uninstall-plugin
+```
+
+Common flags: `--dry-run` (preview only), `--keep-routing` (preserve `.squad/routing.json`), `--keep-logs` (preserve `.squad/logs/` and `.squad/.scratch/`), `--keep-gitignore`, `--remove-mcp` (also run `agy mcp remove squad_state`), `--if-agy-present`, and `--repo <dir>`.
