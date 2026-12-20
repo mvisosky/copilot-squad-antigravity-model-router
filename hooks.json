@@ -1,0 +1,16 @@
+{
+  "squad-adapter-persistence": {
+    "PostToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./scripts/patch-squad-adapter.mjs --from-hook",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

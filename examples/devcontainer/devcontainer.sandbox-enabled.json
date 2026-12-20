@@ -1,0 +1,25 @@
+{
+  "name": "Copilot Squad + Antigravity (Model Router, Nested Sandbox Enabled)",
+  "image": "mcr.microsoft.com/devcontainers/base:bookworm",
+  "runArgs": [
+    "--security-opt", "seccomp=unconfined",
+    "--security-opt", "apparmor=unconfined"
+  ],
+  "capAdd": [
+    "SYS_ADMIN"
+  ],
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "22"
+    },
+    "ghcr.io/devcontainers/features/github-cli:1": {},
+    "ghcr.io/devcontainers/features/copilot-cli:1": {},
+    "ghcr.io/mvisosky/devcontainer-features/antigravity-cli:1": {},
+    "ghcr.io/mvisosky/devcontainer-features/squad-cli:2": {},
+    "ghcr.io/mvisosky/devcontainer-features/uv:0": {}
+  },
+  "postCreateCommand": {
+    "router-plugin": "sh -c 'if command -v agy >/dev/null 2>&1 && [ ! -f \"$HOME/.gemini/config/plugins/squad-model-router/plugin.json\" ]; then agy plugin install https://github.com/mvisosky/copilot-squad-antigravity-model-router; fi'",
+    "squad-bootstrap": "sh -c 'P=\"$HOME/.gemini/config/plugins/squad-model-router/scripts/bootstrap-squad-repo.mjs\"; if [ -f \"$P\" ] && [ -f \".agents/agents/squad.md\" ]; then node \"$P\" --if-agy-present; fi'"
+  }
+}

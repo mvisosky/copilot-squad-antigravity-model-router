@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "backend": "cli",
+  "cli_output_format": "stream-json",
+  "timeout_seconds": 600,
+  "allowed_thinking_levels": [
+    "LOW",
+    "MEDIUM",
+    "HIGH",
+    "XHIGH"
+  ],
+  "model_caps": {
+    "gemini-4-carbon": {
+      "max_thinking": "HIGH"
+    }
+  },
+  "default": {
+    "model": "gemini-4-hydrogen",
+    "thinking": "MEDIUM"
+  },
+  "members": {
+    "ripley": {
+      "model": "gemini-4-carbon",
+      "thinking": "HIGH",
+      "notes": "Lead / Software Architect — deep multi-file reasoning & code review (clamped to HIGH max; escalate to gemini-4-neon/XHIGH via override if needed)."
+    },
+    "dallas": {
+      "model": "gemini-4-neon",
+      "thinking": "HIGH",
+      "notes": "Backend Developer — core implementation and complex debugging; supports XHIGH override."
+    },
+    "parker": {
+      "model": "gemini-4-hydrogen",
+      "thinking": "HIGH",
+      "notes": "DevOps Specialist — infrastructure, Dev Container, CI/CD, and integration tasks."
+    },
+    "lambert": {
+      "model": "gemini-helium",
+      "thinking": "MEDIUM",
+      "notes": "QA Tester — rapid test generation and verification loops."
+    },
+    "scribe": {
+      "model": "gemini-helium",
+      "thinking": "LOW",
+      "notes": "Built-in durable decision merger and bookkeeping."
+    },
+    "ralph": {
+      "model": "gemini-4-hydrogen",
+      "thinking": "MEDIUM",
+      "notes": "Built-in work monitor."
+    },
+    "rai": {
+      "model": "gemini-4-carbon",
+      "thinking": "HIGH",
+      "notes": "Built-in Responsible AI reviewer."
+    },
+    "fact-checker": {
+      "model": "gemini-4-carbon",
+      "thinking": "HIGH",
+      "notes": "Built-in devil's advocate and verification agent."
+    }
+  }
+}

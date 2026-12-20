@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "router": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "${PLUGIN_ROOT}/router",
+        "squad-model-router"
+      ],
+      "env": {}
+    }
+  }
+}
