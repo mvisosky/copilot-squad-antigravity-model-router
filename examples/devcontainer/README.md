@@ -18,6 +18,8 @@ When `agy` runs a shell command on Linux, it re-execs `/usr/local/bin/agy` as a 
 Command failed to run: fork/exec /usr/local/bin/agy: operation not permitted.
 ```
 
+In a standard unprivileged Docker container, shell commands will fail in **both** the coordinator and `agy acp` workers — rendering the router unusable for shell tasks — unless you choose **Option 1** (disable `agy`'s inner OS sandbox) or **Option 2** (grant `SYS_ADMIN` and unconfined seccomp/AppArmor).
+
 Verified directly inside an unprivileged Dev Container (`agy acp --stdio`):
 - `agy acp --stdio` inherits `enableTerminalSandbox` from `~/.gemini/antigravity-cli/settings.json` (default `true`), so shell commands fail even without `--sandbox` unless `enableTerminalSandbox` is `false`.
 - Passing `--sandbox` (`acp_sandbox: true` or `SQUAD_ACP_SANDBOX=1`) overrides `enableTerminalSandbox: false` and re-enables the nested sandbox.
@@ -26,6 +28,8 @@ Verified directly inside an unprivileged Dev Container (`agy acp --stdio`):
 ## Security Trade-Offs & Defense in Depth
 
 Under the unified **ACP (`agy acp`)** backend, `squad-model-router` no longer uses `--dangerously-skip-permissions`. Every specialist tool call passes through `session/request_permission`, enforcing `.squad/routing.json`'s `permissions` policy (`protected_path_patterns`, `denied_command_patterns`, `allow_bypass_sandbox: false`, workspace-only writes, optional `read_only`, `allowed_command_prefixes`, `allowed_write_paths`).
+
+> **Note:** `policy.py` is **application-layer filtering**, not an OS-level sandbox. Under **Option 1** (`enableTerminalSandbox: false`), any allowed interpreter or build tool (`node`, `python3`, `mvn`, `npm`) can still read container environment variables or make outbound HTTP requests unless constrained by container-level egress firewalling (a Squid allowlist proxy on an `internal: true` Docker network) or strict `allowed_command_prefixes`.
 
 | Layer | Option 1 (`devcontainer.json`) | Option 2 (`devcontainer.sandbox-enabled.json` + `"acp_sandbox": true`) |
 |---|---|---|

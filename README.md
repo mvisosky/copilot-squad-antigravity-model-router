@@ -8,10 +8,10 @@ Works out of the box with a **Google AI subscription** (`agy login`, no API key 
 
 ## Why?
 
-Default Squad on Antigravity forces every specialist to inherit the coordinator's single session model and effort level. This plugin lets you match the model to the role without giving up safety:
+Default Squad on Antigravity forces every specialist to inherit the coordinator's single session model and effort level. This plugin lets you match the model to the role while keeping policy-enforced tool gating (no `--dangerously-skip-permissions`) and honoring `agy`'s terminal sandbox wherever the environment supports it:
 
 - **Hard-pinned routing:** Explicit Gemini model + effort (`LOW`, `MEDIUM`, `HIGH`, `XHIGH`) per cast member in `.squad/routing.json`, with per-call overrides and automatic `HIGH` clamping for `gemini-4-carbon`.
-- **Policy-enforced permissions (no `--dangerously-skip-permissions`):** Every specialist tool call passes through ACP `session/request_permission` callbacks governed by `.squad/routing.json` — blocking exfiltration commands (`curl`, `wget`, `nc`, `env`, etc.), protected files (`.squad/casting/**`, `.env`, `~/.ssh`, `~/.gemini`), and `BypassSandbox: true`.
+- **Policy-enforced permissions (no `--dangerously-skip-permissions`):** Every specialist tool call passes through ACP `session/request_permission` callbacks governed by `.squad/routing.json` — blocking exfiltration commands (`curl`, `wget`, `nc`, `env`, etc.), protected files (`.squad/casting/**`, `.env`, `~/.ssh`, `~/.gemini`), and `BypassSandbox: true`. Note that `policy.py` provides **application-layer guardrails** (regex/path filtering on tool arguments) and is **not** a substitute for an OS sandbox or container egress firewall when `enableTerminalSandbox` is disabled (see [Permissions, Security & Auth (ACP)](#permissions-security--auth-acp) and [Dev Containers](#dev-containers)).
 - **All 3 auth modes in one backend:** `agy acp` handles Google AI subscription (`oauth-personal`), `GEMINI_API_KEY`, and Vertex AI ADC (`agent-platform`) without a separate Python SDK dependency.
 - **Clean context, inline MCP & observability:** Fresh prompt per specialist (`charter.md` + decisions + task), inline `squad_state` MCP attachment via `session/new`, concurrent ephemeral ACP subprocesses, nested recursion blocking (`SQUAD_SUBAGENT_ACTIVE=1`), live NDJSON stream logs, and a `PostToolUse` hook that survives `squad upgrade`.
 
@@ -182,6 +182,12 @@ See [`examples/routing/routing.example.json`](./examples/routing/routing.example
 ## Permissions, Security & Auth (ACP)
 
 Every specialist runs in `mode: "default"` **without** `--dangerously-skip-permissions`. The router intercepts every `session/request_permission` callback and evaluates it with `policy.py` before replying `allow` or `deny`.
+
+> **Important — When `agy`'s Terminal Sandbox Must Be Disabled:**
+> - **Native host (macOS / Linux / Windows outside Docker):** Leave `enableTerminalSandbox` enabled (default). `agy acp --stdio` inherits it automatically, giving you **both** the OS terminal sandbox and the ACP policy gate.
+> - **Standard unprivileged Docker Dev Containers (default Docker seccomp, no `SYS_ADMIN`):** `agy`'s nested Linux sandbox **cannot run** — every shell command in both the coordinator and `agy acp` workers fails immediately with `fork/exec /usr/local/bin/agy: operation not permitted`, so the plugin will not work for shell tasks unless you either:
+>   1. **Disable `agy`'s inner sandbox** (`enableTerminalSandbox: false`, `acp_sandbox: false` — Option 1 in `examples/devcontainer/devcontainer.json`), accepting that `policy.py` is application-layer filtering only (allowed interpreters/build tools like `node`, `python3`, `mvn`, or `npm` can still read container env vars or reach the network unless paired with container-level egress firewalling or strict `allowed_command_prefixes`), **or**
+>   2. **Relax Docker's container boundary** (`SYS_ADMIN`, `seccomp=unconfined`, `apparmor=unconfined`, `SQUAD_ACP_SANDBOX=1` — Option 2 in `examples/devcontainer/devcontainer.sandbox-enabled.json`) so `agy`'s nested Linux sandbox can execute.
 
 ### Policy Configuration (`.squad/routing.json`)
 
