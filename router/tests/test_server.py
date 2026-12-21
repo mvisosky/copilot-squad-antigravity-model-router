@@ -6,6 +6,7 @@ import asyncio
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -15,6 +16,7 @@ from squad_model_router.config import resolve_route
 from squad_model_router.prompt import assemble_prompt
 from squad_model_router.server import (
     _JOBS,
+    _file_uri_to_path,
     cancel_squad_agent,
     run_squad_agent,
     wait_squad_agent,
@@ -594,3 +596,91 @@ async def test_cancel_squad_agent_unknown_id_and_recursion_guard(
     monkeypatch.setenv("SQUAD_SUBAGENT_ACTIVE", "1")
     blocked = await cancel_squad_agent("doesnotexist")
     assert "Nested subagent dispatch blocked" in blocked
+
+
+def test_file_uri_to_path_posix_and_windows() -> None:
+    assert _file_uri_to_path("file:///workspaces/squad-demo") == Path("/workspaces/squad-demo")
+    assert _file_uri_to_path("file:///F:/Projects/squad-demo") == Path("F:/Projects/squad-demo")
+    assert _file_uri_to_path("file:///F%3A/Projects/my%20repo") == Path("F:/Projects/my repo")
+    assert _file_uri_to_path("https://example.com/repo") is None
+
+
+async def test_run_squad_agent_resolves_repo_via_mcp_roots_when_cwd_is_plugin_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _JOBS.clear()
+    repo = _seed_repo(tmp_path / "workspace")
+    fake_home = tmp_path / "home"
+    (fake_home / ".squad").mkdir(parents=True)
+    plugin_dir = fake_home / ".gemini" / "config" / "plugins" / "squad-model-router"
+    plugin_dir.mkdir(parents=True)
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    monkeypatch.chdir(plugin_dir)
+    monkeypatch.setenv("PLUGIN_ROOT", str(plugin_dir))
+
+    captured: dict[str, Path] = {}
+
+    async def fake_run_via_acp(
+        route: Any,
+        prompt: str,
+        workspace_dir: Path,
+        repo_root: Path,
+        **kwargs: Any,
+    ) -> RunResult:
+        captured["workspace_dir"] = workspace_dir
+        captured["repo_root"] = repo_root
+        return RunResult(output="ok", duration_ms=10, conversation_id="sess-roots")
+
+    monkeypatch.setattr("squad_model_router.server.run_via_acp", fake_run_via_acp)
+
+    async def _noop(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    async def _list_roots() -> Any:
+        return SimpleNamespace(roots=[SimpleNamespace(uri=repo.as_uri())])
+
+    fake_ctx = SimpleNamespace(
+        session=SimpleNamespace(list_roots=_list_roots),
+        info=_noop,
+        report_progress=_noop,
+    )
+
+    result = await run_squad_agent("scribe", "Merge inbox.", ctx=fake_ctx)
+    assert "ok" in result
+    assert captured["workspace_dir"] == repo.resolve()
+    assert captured["repo_root"] == repo.resolve()
+
+
+async def test_run_squad_agent_error_hints_workspace_dir_when_cwd_is_plugin_root_and_no_roots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _JOBS.clear()
+    fake_home = tmp_path / "home"
+    (fake_home / ".squad").mkdir(parents=True)
+    plugin_dir = fake_home / ".gemini" / "config" / "plugins" / "squad-model-router"
+    plugin_dir.mkdir(parents=True)
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    monkeypatch.chdir(plugin_dir)
+    monkeypatch.setenv("PLUGIN_ROOT", str(plugin_dir))
+
+    with pytest.raises(FileNotFoundError, match=r"PLUGIN_ROOT.*workspace_dir"):
+        await run_squad_agent("scribe", "Merge inbox.")
+
+    async def _noop(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    async def _failing_list_roots() -> Any:
+        raise RuntimeError("roots unsupported")
+
+    fake_ctx = SimpleNamespace(
+        session=SimpleNamespace(list_roots=_failing_list_roots),
+        info=_noop,
+        report_progress=_noop,
+    )
+    with pytest.raises(FileNotFoundError, match=r"PLUGIN_ROOT.*workspace_dir"):
+        await run_squad_agent("scribe", "Merge inbox.", ctx=fake_ctx)
+
+    assert not (plugin_dir / ".squad" / "logs").exists()
+    assert not (fake_home / ".squad" / "logs").exists()

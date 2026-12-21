@@ -4,9 +4,11 @@
  * `## Dispatch adapter: Google Antigravity` section in `.agents/agents/squad.md`
  * using `templates/antigravity-dispatch-adapter.md`.
  *
- * Uses a cross-platform portable `node -e` launcher for `squad_model_router`
- * so committed `.agents/agents/squad.md` files never contain machine-specific
- * or OS-specific absolute paths.
+ * Ensures `inheritMcp: true` and `inheritCustomizations: true`, strips
+ * `invoke_subagent` and `call_mcp_tool` from `tools: [...]`, and strips any
+ * legacy duplicate `squad_model_router` / `squad_sdk_router` entry from
+ * `mcpServers:` (leaving `squad_state` and user servers intact) so
+ * `agy --agent squad` inherits a single router MCP server from `mcp_config.json`.
  *
  * Flags:
  *   --check        Exit 0 if already patched, 1 otherwise (writes nothing).
@@ -35,21 +37,6 @@ const TEMPLATE_PATH = path.join(
 const START_HEADING = "## Dispatch adapter: Google Antigravity";
 const END_HEADING = "## Transport";
 const SQUAD_LIFECYCLE_RE = /\b(?:squad|squad\.mjs)\s+(init|cast|upgrade|client\s+sync)\b/i;
-
-const PORTABLE_ROUTER_LAUNCHER =
-  "const cp=require('child_process'),f=require('fs'),o=require('os'),p=require('path');" +
-  "let r=process.cwd();for(let d=r;;d=p.dirname(d)){" +
-  "if(f.existsSync(p.join(d,'.git'))||f.existsSync(p.join(d,'.squad'))){r=d;break}" +
-  "if(p.dirname(d)===d)break}" +
-  "const c=[p.join(r,'.agents','plugins','squad-model-router','router')," +
-  "p.join(r,'.agents','plugins','copilot-squad-antigravity-model-router','router')," +
-  "p.join(o.homedir(),'.gemini','config','plugins','squad-model-router','router')," +
-  "p.join(o.homedir(),'.gemini','config','plugins','copilot-squad-antigravity-model-router','router')]" +
-  ".find(x=>f.existsSync(p.join(x,'pyproject.toml')));" +
-  "if(!c){console.error('squad-model-router: router directory not found. Install the plugin with: agy plugin install https://github.com/mvisosky/copilot-squad-antigravity-model-router');process.exit(1)}" +
-  "const res=cp.spawnSync('uvx',['--from',c,'squad-model-router'],{stdio:'inherit'});" +
-  "if(res.error){console.error('squad-model-router: failed to run uvx: '+res.error.message);process.exit(1)}" +
-  "process.exit(res.status??1);";
 
 function parseArgs(argv) {
   const opts = { check: false, fromHook: false, repo: null };
@@ -147,14 +134,9 @@ function patchFrontmatter(original, eol) {
     }
   }
 
-  // d) Ensure mcpServers contains squad_model_router (migrating any legacy squad_sdk_router)
-  const routerEntry = [
-    "  - name: squad_model_router",
-    '    command: "node"',
-    `    args: ["-e", ${JSON.stringify(PORTABLE_ROUTER_LAUNCHER)}]`,
-    "    timeoutSeconds: 600",
-  ];
-
+  // d) Strip any legacy duplicate squad_model_router / squad_sdk_router entries
+  // under mcpServers: so agy --agent squad inherits a single router MCP server
+  // from the installed plugin's mcp_config.json. Preserve squad_state and user entries.
   const mcpIdx = lines.findIndex((line) => /^mcpServers\s*:/.test(line));
   if (mcpIdx !== -1) {
     let mcpEnd = lines.length;
@@ -165,35 +147,44 @@ function patchFrontmatter(original, eol) {
       }
     }
 
-    // Collect any existing squad_model_router or legacy squad_sdk_router blocks
-    const blocks = [];
+    const blocksToRemove = [];
     for (let i = mcpIdx + 1; i < mcpEnd; i += 1) {
-      if (/^\s*-\s*name:\s*["']?(squad_model_router|squad_sdk_router)["']?\s*$/.test(lines[i])) {
+      if (
+        /^\s*-\s*name:\s*["']?(squad_model_router|squad_sdk_router)["']?\s*$/.test(
+          lines[i]
+        )
+      ) {
         let blockEnd = mcpEnd;
         for (let j = i + 1; j < mcpEnd; j += 1) {
-          if (/^\s*-\s*name:/.test(lines[j])) {
+          if (/^\s*-\s*name:/.test(lines[j]) || /^\S/.test(lines[j])) {
             blockEnd = j;
             break;
           }
         }
-        blocks.push([i, blockEnd]);
+        blocksToRemove.push([i, blockEnd]);
         i = blockEnd - 1;
       }
     }
 
-    if (blocks.length > 0) {
-      // Replace the first matching block and remove any additional legacy duplicates
-      for (let b = blocks.length - 1; b >= 1; b -= 1) {
-        const [start, end] = blocks[b];
-        lines.splice(start, end - start);
-      }
-      const [firstStart, firstEnd] = blocks[0];
-      lines.splice(firstStart, firstEnd - firstStart, ...routerEntry);
-    } else {
-      lines.splice(mcpEnd, 0, ...routerEntry);
+    for (let b = blocksToRemove.length - 1; b >= 0; b -= 1) {
+      const [start, end] = blocksToRemove[b];
+      lines.splice(start, end - start);
     }
-  } else {
-    lines.push("mcpServers:", ...routerEntry);
+
+    // Recompute mcpEnd and drop mcpServers: key if no entries remain
+    let newMcpEnd = lines.length;
+    for (let i = mcpIdx + 1; i < lines.length; i += 1) {
+      if (/^\S/.test(lines[i])) {
+        newMcpEnd = i;
+        break;
+      }
+    }
+    const remainingEntries = lines
+      .slice(mcpIdx + 1, newMcpEnd)
+      .some((line) => /^\s*-\s*name:/.test(line));
+    if (!remainingEntries) {
+      lines.splice(mcpIdx, newMcpEnd - mcpIdx);
+    }
   }
 
   const newFrontmatter = `---${eol}${lines.join(eol)}${eol}---`;

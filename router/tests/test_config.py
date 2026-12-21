@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from squad_model_router.config import resolve_route
+from squad_model_router.config import find_repo_root, resolve_route
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]
 UNIVERSAL_ROUTING_PATH = PLUGIN_ROOT / "templates" / "routing.default.json"
@@ -222,3 +222,21 @@ def test_version_synchronized_across_manifest_pyproject_and_package() -> None:
         pyproject_version = match.group(1)
 
     assert manifest_version == pyproject_version == __version__
+
+
+def test_find_repo_root_ignores_home_dot_squad_without_routing_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home = tmp_path / "home" / "vscode"
+    (fake_home / ".squad").mkdir(parents=True)
+    plugin_dir = fake_home / ".gemini" / "config" / "plugins" / "squad-model-router"
+    plugin_dir.mkdir(parents=True)
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    # Pass 2 must skip $HOME/.squad when it does not contain routing.json
+    assert find_repo_root(plugin_dir) == plugin_dir.resolve()
+
+    # Pass 1 must still match an explicit $HOME/.squad/routing.json
+    (fake_home / ".squad" / "routing.json").write_text("{}", encoding="utf-8")
+    assert find_repo_root(plugin_dir) == fake_home.resolve()

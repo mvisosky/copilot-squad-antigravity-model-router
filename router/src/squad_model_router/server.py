@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlparse
 
 from mcp.server.fastmcp import Context, FastMCP
 
@@ -75,6 +76,99 @@ def _prune_stale_jobs() -> None:
     ]
     for run_id in stale_ids:
         _JOBS.pop(run_id, None)
+
+
+def _file_uri_to_path(uri: str) -> Path | None:
+    """Convert a ``file://`` URI to a local ``Path``, or return None for other schemes."""
+    parsed = urlparse(str(uri))
+    if parsed.scheme.lower() != "file":
+        return None
+    raw_path = unquote(parsed.path)
+    if parsed.netloc and parsed.netloc.lower() != "localhost":
+        raw_path = f"//{parsed.netloc}{raw_path}"
+    elif (
+        len(raw_path) >= 3
+        and raw_path[0] == "/"
+        and raw_path[2] == ":"
+        and raw_path[1].isalpha()
+    ):
+        raw_path = raw_path[1:]
+    return Path(raw_path) if raw_path else None
+
+
+def _is_within_plugin_root(path: Path) -> bool:
+    """Return True if ``path`` is equal to or nested inside ``$PLUGIN_ROOT``."""
+    plugin_root_raw = os.environ.get("PLUGIN_ROOT", "").strip()
+    if not plugin_root_raw:
+        return False
+    try:
+        resolved = path.resolve()
+        plugin_root = Path(plugin_root_raw).resolve()
+    except OSError:
+        return False
+    return resolved == plugin_root or plugin_root in resolved.parents
+
+
+async def _list_mcp_root_paths(ctx: Context | None) -> list[Path]:
+    """Query MCP client workspace roots when available, returning existing directories."""
+    if ctx is None:
+        return []
+    session = getattr(ctx, "session", None)
+    list_roots = getattr(session, "list_roots", None)
+    if not callable(list_roots):
+        return []
+    try:
+        result = await asyncio.wait_for(list_roots(), timeout=3.0)
+    except Exception:  # noqa: BLE001
+        return []
+
+    paths: list[Path] = []
+    for root in getattr(result, "roots", None) or ():
+        uri = getattr(root, "uri", None)
+        if uri is None:
+            continue
+        candidate = _file_uri_to_path(str(uri))
+        if candidate is None:
+            continue
+        try:
+            if candidate.is_dir():
+                paths.append(candidate.resolve())
+        except OSError:
+            continue
+    return paths
+
+
+async def _resolve_workspace_and_repo_root(
+    workspace_dir: str | None,
+    ctx: Context | None,
+) -> tuple[Path, Path]:
+    """Resolve ``(workspace_dir, repo_root)``, consulting MCP client roots when needed."""
+    if workspace_dir and workspace_dir.strip():
+        resolved = Path(workspace_dir).resolve()
+        return resolved, find_repo_root(resolved)
+
+    cwd = Path.cwd().resolve()
+    cwd_repo = find_repo_root(cwd)
+    in_plugin_root = _is_within_plugin_root(cwd)
+    if (cwd_repo / ".squad" / "routing.json").is_file() and not in_plugin_root:
+        return cwd, cwd_repo
+
+    root_paths = await _list_mcp_root_paths(ctx)
+    if root_paths:
+        # First pass: prefer a client root whose repo has .squad/routing.json
+        for root_path in root_paths:
+            candidate_repo = find_repo_root(root_path)
+            if (candidate_repo / ".squad" / "routing.json").is_file():
+                return root_path, candidate_repo
+        # Second pass: prefer a client root with .squad/ or .git
+        for root_path in root_paths:
+            candidate_repo = find_repo_root(root_path)
+            if (candidate_repo / ".squad").is_dir() or (candidate_repo / ".git").exists():
+                return root_path, candidate_repo
+        if in_plugin_root:
+            return root_paths[0], find_repo_root(root_paths[0])
+
+    return cwd, cwd_repo
 
 
 def is_recursion_blocked() -> bool:
@@ -415,15 +509,15 @@ async def run_squad_agent(
         member: Squad cast member name (e.g. "architect", "backend", "devops", "qa", "scribe").
         task: Detailed specialist assignment with deliverables, exclusions, and file scope.
         decisions: Optional task-specific decisions to inline alongside `.squad/decisions.md`.
-        workspace_dir: Optional working directory (defaults to current directory / repo root).
+        workspace_dir: Absolute path to the repository root (strongly recommended on every call;
+            falls back to MCP client workspace roots or current working directory).
         model_override: Optional per-call model slug override.
         thinking_override: Optional per-call thinking level override (LOW, MEDIUM, HIGH, XHIGH).
         wait_seconds: Optional per-call wait slice override in seconds (defaults to routing config).
     """
     _prune_stale_jobs()
     run_id = uuid.uuid4().hex[:12]
-    resolved_workspace = Path(workspace_dir).resolve() if workspace_dir else Path.cwd().resolve()
-    repo_root = find_repo_root(resolved_workspace)
+    resolved_workspace, repo_root = await _resolve_workspace_and_repo_root(workspace_dir, ctx)
 
     if is_recursion_blocked():
         normalized = member.strip().lower()
@@ -479,7 +573,22 @@ async def run_squad_agent(
     }
 
     try:
-        config = load_routing_config(repo_root)
+        try:
+            config = load_routing_config(repo_root)
+        except FileNotFoundError as exc:
+            if not (workspace_dir and workspace_dir.strip()):
+                if _is_within_plugin_root(resolved_workspace):
+                    raise FileNotFoundError(
+                        f"Squad routing config not found: current working directory "
+                        f"({resolved_workspace}) is inside PLUGIN_ROOT. "
+                        'Pass workspace_dir="<absolute path to your repository root>" '
+                        "to run_squad_agent."
+                    ) from exc
+                raise FileNotFoundError(
+                    f"{exc} If this MCP server was launched outside your project directory, "
+                    'pass workspace_dir="<absolute path to your repository root>".'
+                ) from exc
+            raise
         route = resolve_route(
             config,
             member,
@@ -520,10 +629,11 @@ async def run_squad_agent(
         )
     except Exception as exc:  # noqa: BLE001
         audit_record["error"] = str(exc)
-        try:
-            await append_audit_record(repo_root, audit_record)
-        except OSError:
-            pass
+        if (repo_root / ".squad" / "routing.json").is_file():
+            try:
+                await append_audit_record(repo_root, audit_record)
+            except OSError:
+                pass
         raise
 
     try:

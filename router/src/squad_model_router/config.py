@@ -37,6 +37,14 @@ class ResolvedRoute:
     permissions: PermissionPolicy = field(default_factory=PermissionPolicy)
 
 
+def _safe_home_dir() -> Path | None:
+    """Return the resolved user home directory, or None if unavailable."""
+    try:
+        return Path.home().resolve()
+    except (RuntimeError, OSError):
+        return None
+
+
 def find_repo_root(start_dir: str | Path | None = None) -> Path:
     """Walk upward from ``start_dir`` to find the Squad repository root."""
     current = Path(start_dir).resolve() if start_dir else Path.cwd().resolve()
@@ -48,8 +56,11 @@ def find_repo_root(start_dir: str | Path | None = None) -> Path:
         if (candidate / ".squad" / "routing.json").is_file():
             return candidate
 
-    # Pass 2: .squad directory
+    # Pass 2: .squad directory (skip global $HOME/.squad without routing.json)
+    home_dir = _safe_home_dir()
     for candidate in (current, *current.parents):
+        if home_dir is not None and candidate == home_dir:
+            continue
         if (candidate / ".squad").is_dir():
             return candidate
 
