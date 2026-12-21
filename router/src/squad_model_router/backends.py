@@ -8,6 +8,7 @@ import os
 import shutil
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,10 @@ from squad_model_router.mcp_discovery import discover_mcp_servers, to_acp_mcp_se
 from squad_model_router.policy import evaluate_permission
 
 _SUBPROCESS_STREAM_LIMIT = 10 * 1024 * 1024  # 10 MB for large JSON-RPC lines
+
+
+class _IdleTimeoutError(TimeoutError):
+    """Raised when ``agy acp`` produces no stdout JSON-RPC frames within ``idle_timeout_seconds``."""
 
 
 @dataclass(frozen=True)
@@ -108,6 +113,16 @@ async def cleanup_conversation(
         return False
 
 
+def _shield_scope() -> Any:
+    """Return an ``anyio.CancelScope(shield=True)`` when available, else a no-op context."""
+    try:
+        import anyio
+
+        return anyio.CancelScope(shield=True)
+    except ImportError:
+        return nullcontext()
+
+
 async def run_via_acp(
     route: ResolvedRoute,
     prompt: str,
@@ -117,6 +132,7 @@ async def run_via_acp(
     on_event: Callable[[str], Awaitable[None]] | None = None,
     stream_log_path: Path | None = None,
     agy_bin_override: str | None = None,
+    state_out: dict[str, Any] | None = None,
 ) -> RunResult:
     """Execute a Squad specialist via an ephemeral ``agy acp --stdio`` subprocess."""
     agy_bin = agy_bin_override or shutil.which("agy")
@@ -182,6 +198,24 @@ async def run_via_acp(
             proc.stdin.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
             await proc.stdin.drain()
 
+        async def _send_cancel() -> None:
+            if session_id is None:
+                return
+            try:
+                with _shield_scope():
+                    await asyncio.wait_for(
+                        send(
+                            {
+                                "jsonrpc": "2.0",
+                                "method": "session/cancel",
+                                "params": {"sessionId": session_id},
+                            }
+                        ),
+                        timeout=2.0,
+                    )
+            except (asyncio.TimeoutError, OSError, BaseException):  # noqa: BLE001
+                pass
+
         async def request(method: str, params: dict[str, Any]) -> dict[str, Any]:
             nonlocal next_req_id, permission_denials
             next_req_id += 1
@@ -189,7 +223,20 @@ async def run_via_acp(
             await send({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
 
             while True:
-                raw_bytes = await proc.stdout.readline()  # type: ignore[union-attr]
+                if route.idle_timeout_seconds is not None:
+                    try:
+                        raw_bytes = await asyncio.wait_for(
+                            proc.stdout.readline(),  # type: ignore[union-attr]
+                            timeout=route.idle_timeout_seconds,
+                        )
+                    except asyncio.TimeoutError as exc:
+                        raise _IdleTimeoutError(
+                            f"agy acp produced no output for {route.idle_timeout_seconds}s "
+                            f"(idle timeout) while waiting for '{method}' "
+                            f"(member='{route.member}')."
+                        ) from exc
+                else:
+                    raw_bytes = await proc.stdout.readline()  # type: ignore[union-attr]
                 if not raw_bytes:
                     raise RuntimeError(
                         f"agy acp closed stdout unexpectedly while waiting for '{method}' "
@@ -223,6 +270,8 @@ async def run_via_acp(
                         )
                         if not decision.allow:
                             permission_denials += 1
+                            if state_out is not None:
+                                state_out["permission_denials"] = permission_denials
                         option_id = _pick_permission_option(
                             srv_params.get("options"), allow=decision.allow
                         )
@@ -321,6 +370,8 @@ async def run_via_acp(
                     f"agy acp session/new did not return sessionId for member '{route.member}'."
                 )
             session_id = str(raw_sid)
+            if state_out is not None:
+                state_out["conversation_id"] = session_id
 
             await request(
                 "session/set_config_option",
@@ -364,43 +415,47 @@ async def run_via_acp(
 
         try:
             await asyncio.wait_for(_execute_session(), timeout=route.timeout_seconds)
+        except _IdleTimeoutError:
+            await _send_cancel()
+            with _shield_scope():
+                await _terminate_process(proc)
+            raise
         except asyncio.TimeoutError as exc:
-            if session_id is not None:
-                try:
-                    await send(
-                        {
-                            "jsonrpc": "2.0",
-                            "method": "session/cancel",
-                            "params": {"sessionId": session_id},
-                        }
-                    )
-                except OSError:
-                    pass
-            await _terminate_process(proc)
+            await _send_cancel()
+            with _shield_scope():
+                await _terminate_process(proc)
             raise TimeoutError(
                 f"agy acp timed out after {route.timeout_seconds}s for member '{route.member}'."
             ) from exc
+        except asyncio.CancelledError:
+            await _send_cancel()
+            raise
     finally:
-        if proc is not None:
-            await _terminate_process(proc)
-        if stderr_task is not None:
-            try:
-                stderr_bytes = await asyncio.wait_for(stderr_task, timeout=2)
-                stderr_text = stderr_bytes.decode("utf-8", errors="replace")
-            except (asyncio.TimeoutError, asyncio.CancelledError, OSError):
-                stderr_task.cancel()
-        if log_fh is not None:
-            log_fh.close()
+        with _shield_scope():
+            if proc is not None:
+                await _terminate_process(proc)
+            if stderr_task is not None:
+                try:
+                    stderr_bytes = await asyncio.wait_for(stderr_task, timeout=2)
+                    stderr_text = stderr_bytes.decode("utf-8", errors="replace")
+                except (asyncio.TimeoutError, asyncio.CancelledError, OSError):
+                    stderr_task.cancel()
+            if log_fh is not None:
+                log_fh.close()
 
-        should_clean = session_id is not None and (
-            route.cleanup_conversations == "always"
-            or (route.cleanup_conversations == "on_success" and run_succeeded)
-        )
-        if should_clean and session_id is not None:
-            conversation_cleaned = await cleanup_conversation(agy_bin, session_id)
-            if on_event is not None:
-                status_word = "ok" if conversation_cleaned else "failed"
-                await on_event(f"cleanup conversation {session_id} {status_word}")
+            should_clean = session_id is not None and (
+                route.cleanup_conversations == "always"
+                or (route.cleanup_conversations == "on_success" and run_succeeded)
+            )
+            if should_clean and session_id is not None:
+                conversation_cleaned = await cleanup_conversation(agy_bin, session_id)
+                if on_event is not None:
+                    status_word = "ok" if conversation_cleaned else "failed"
+                    await on_event(f"cleanup conversation {session_id} {status_word}")
+
+            if state_out is not None:
+                state_out["duration_ms"] = int((time.monotonic() - start) * 1000)
+                state_out["conversation_cleaned"] = conversation_cleaned
 
     duration_ms = int((time.monotonic() - start) * 1000)
     return RunResult(

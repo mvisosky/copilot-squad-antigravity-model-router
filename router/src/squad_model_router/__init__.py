@@ -3,6 +3,8 @@
 from squad_model_router.config import (
     ALLOWED_BACKENDS,
     ALLOWED_CLEANUP_MODES,
+    DEFAULT_IDLE_TIMEOUT_SECONDS,
+    DEFAULT_MCP_WAIT_SLICE_SECONDS,
     THINKING_ORDER,
     ResolvedRoute,
     find_repo_root,
@@ -17,6 +19,8 @@ __all__ = [
     "__version__",
     "ALLOWED_BACKENDS",
     "ALLOWED_CLEANUP_MODES",
+    "DEFAULT_IDLE_TIMEOUT_SECONDS",
+    "DEFAULT_MCP_WAIT_SLICE_SECONDS",
     "THINKING_ORDER",
     "PermissionPolicy",
     "PolicyDecision",

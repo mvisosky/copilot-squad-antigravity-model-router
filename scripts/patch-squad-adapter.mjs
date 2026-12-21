@@ -152,6 +152,7 @@ function patchFrontmatter(original, eol) {
     "  - name: squad_model_router",
     '    command: "node"',
     `    args: ["-e", ${JSON.stringify(PORTABLE_ROUTER_LAUNCHER)}]`,
+    "    timeoutSeconds: 600",
   ];
 
   const mcpIdx = lines.findIndex((line) => /^mcpServers\s*:/.test(line));

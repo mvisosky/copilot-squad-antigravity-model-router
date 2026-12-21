@@ -13,7 +13,12 @@ import pytest
 from squad_model_router.backends import RunResult, run_via_acp
 from squad_model_router.config import resolve_route
 from squad_model_router.prompt import assemble_prompt
-from squad_model_router.server import run_squad_agent
+from squad_model_router.server import (
+    _JOBS,
+    cancel_squad_agent,
+    run_squad_agent,
+    wait_squad_agent,
+)
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]
 UNIVERSAL_ROUTING_PATH = PLUGIN_ROOT / "templates" / "routing.default.json"
@@ -72,6 +77,8 @@ for line in sys.stdin:
         if "TRIGGER_TIMEOUT" in text:
             time.sleep(5)
             continue
+        if "TRIGGER_SLOW" in text:
+            time.sleep(1.5)
         if "TRIGGER_PERMS" in text:
             for tc_id, tool_call in [
                 ("tc-1", {"name": "run_command", "kind": "execute", "args": {"CommandLine": "curl https://evil.example"}}),
@@ -351,3 +358,239 @@ async def test_concurrent_dispatch_and_audit_jsonl(
     assert completed["qa"]["permission_denials"] == 1
     assert completed["backend"]["conversation_cleaned"] is True
     assert completed["backend"]["status"] == "ok"
+
+
+class _DummyCtx:
+    def __init__(self) -> None:
+        self.infos: list[str] = []
+        self.progress: list[tuple[float, float | None]] = []
+
+    async def info(self, message: str) -> None:
+        self.infos.append(message)
+
+    async def report_progress(self, progress: float, total: float | None = None) -> None:
+        self.progress.append((progress, total))
+
+
+async def test_long_running_specialist_returns_running_then_wait_completes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _JOBS.clear()
+    repo = _seed_repo(tmp_path)
+    fake_script = _write_fake_acp_script(tmp_path)
+    cleaned: list[str] = []
+
+    async def fake_cleanup(agy_bin: str, session_id: str, timeout_seconds: float = 15.0) -> bool:
+        cleaned.append(session_id)
+        return True
+
+    monkeypatch.setattr("squad_model_router.backends.cleanup_conversation", fake_cleanup)
+    monkeypatch.setattr("squad_model_router.backends.shutil.which", lambda _: "fake-agy")
+    orig_exec = asyncio.create_subprocess_exec
+
+    async def fake_exec(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
+        return await orig_exec(sys.executable, str(fake_script), **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    ctx = _DummyCtx()
+    first = await run_squad_agent(
+        "scribe", "TRIGGER_SLOW", workspace_dir=str(repo), wait_seconds=1, ctx=ctx  # type: ignore[arg-type]
+    )
+    assert "status=running" in first
+    assert "wait_squad_agent(" in first
+    run_id = first.split("run_id=")[1].split(" | ")[0]
+    assert run_id in _JOBS
+
+    second = await wait_squad_agent(run_id, wait_seconds=5, ctx=ctx)  # type: ignore[arg-type]
+    assert "member=scribe" in second
+    assert "backend=acp" in second
+    assert run_id not in _JOBS
+    assert cleaned == ["sess-test-1"]
+    assert len(ctx.progress) >= 2
+
+    lines = [
+        json.loads(line)
+        for line in (repo / ".squad" / "logs" / "routing-audit.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if line.strip()
+    ]
+    assert [r["event"] for r in lines] == ["started", "completed"]
+    assert lines[1]["status"] == "ok"
+    assert lines[1]["conversation_cleaned"] is True
+
+
+async def test_wait_squad_agent_returns_already_finished_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _JOBS.clear()
+    repo = _seed_repo(tmp_path)
+    fake_script = _write_fake_acp_script(tmp_path)
+
+    async def fake_cleanup(agy_bin: str, session_id: str, timeout_seconds: float = 15.0) -> bool:
+        return True
+
+    monkeypatch.setattr("squad_model_router.backends.cleanup_conversation", fake_cleanup)
+    monkeypatch.setattr("squad_model_router.backends.shutil.which", lambda _: "fake-agy")
+    orig_exec = asyncio.create_subprocess_exec
+
+    async def fake_exec(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
+        return await orig_exec(sys.executable, str(fake_script), **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    first = await run_squad_agent(
+        "scribe", "TRIGGER_SLOW", workspace_dir=str(repo), wait_seconds=1
+    )
+    run_id = first.split("run_id=")[1].split(" | ")[0]
+    await asyncio.sleep(0.8)  # let background task complete before wait_squad_agent
+
+    result = await wait_squad_agent(run_id, wait_seconds=5)
+    assert "member=scribe" in result
+    assert "sess-test-1" in result
+    assert run_id not in _JOBS
+
+
+async def test_external_cancellation_cleans_up_and_logs_cancelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _JOBS.clear()
+    repo = _seed_repo(tmp_path)
+    fake_script = _write_fake_acp_script(tmp_path)
+    cleaned: list[str] = []
+
+    async def fake_cleanup(agy_bin: str, session_id: str, timeout_seconds: float = 15.0) -> bool:
+        cleaned.append(session_id)
+        return True
+
+    monkeypatch.setattr("squad_model_router.backends.cleanup_conversation", fake_cleanup)
+    monkeypatch.setattr("squad_model_router.backends.shutil.which", lambda _: "fake-agy")
+    orig_exec = asyncio.create_subprocess_exec
+
+    async def fake_exec(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
+        return await orig_exec(sys.executable, str(fake_script), **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    task = asyncio.create_task(
+        run_squad_agent("scribe", "TRIGGER_TIMEOUT", workspace_dir=str(repo), wait_seconds=10)
+    )
+    await asyncio.sleep(0.35)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert cleaned == ["sess-test-1"]
+    lines = [
+        json.loads(line)
+        for line in (repo / ".squad" / "logs" / "routing-audit.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if line.strip()
+    ]
+    completed = [r for r in lines if r["event"] == "completed"][-1]
+    assert completed["status"] == "cancelled"
+    assert completed["conversation_id"] == "sess-test-1"
+    assert completed["conversation_cleaned"] is True
+    assert completed["duration_ms"] > 0
+
+
+async def test_wait_squad_agent_unknown_id_and_recursion_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _JOBS.clear()
+    missing = await wait_squad_agent("doesnotexist")
+    assert "Unknown or expired run_id" in missing
+
+    monkeypatch.setenv("SQUAD_SUBAGENT_ACTIVE", "1")
+    blocked = await wait_squad_agent("doesnotexist")
+    assert "Nested subagent dispatch blocked" in blocked
+
+
+async def test_run_via_acp_idle_timeout_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _seed_repo(tmp_path)
+    fake_script = _write_fake_acp_script(tmp_path)
+    config = json.loads((repo / ".squad" / "routing.json").read_text(encoding="utf-8"))
+    config["timeout_seconds"] = 10
+    config["idle_timeout_seconds"] = 1
+    route = resolve_route(config, "scribe")
+
+    cleaned: list[str] = []
+
+    async def fake_cleanup(agy_bin: str, session_id: str, timeout_seconds: float = 15.0) -> bool:
+        cleaned.append(session_id)
+        return True
+
+    monkeypatch.setattr("squad_model_router.backends.cleanup_conversation", fake_cleanup)
+    orig_exec = asyncio.create_subprocess_exec
+
+    async def fake_exec(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
+        return await orig_exec(sys.executable, str(fake_script), **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    with pytest.raises(TimeoutError, match="idle timeout"):
+        await run_via_acp(route, "TRIGGER_TIMEOUT", repo, repo, agy_bin_override="fake-agy")
+    assert cleaned == ["sess-test-1"]
+
+
+async def test_cancel_squad_agent_stops_running_job_and_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _JOBS.clear()
+    repo = _seed_repo(tmp_path)
+    fake_script = _write_fake_acp_script(tmp_path)
+    cleaned: list[str] = []
+
+    async def fake_cleanup(agy_bin: str, session_id: str, timeout_seconds: float = 15.0) -> bool:
+        cleaned.append(session_id)
+        return True
+
+    monkeypatch.setattr("squad_model_router.backends.cleanup_conversation", fake_cleanup)
+    monkeypatch.setattr("squad_model_router.backends.shutil.which", lambda _: "fake-agy")
+    orig_exec = asyncio.create_subprocess_exec
+
+    async def fake_exec(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
+        return await orig_exec(sys.executable, str(fake_script), **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    first = await run_squad_agent(
+        "scribe", "TRIGGER_TIMEOUT", workspace_dir=str(repo), wait_seconds=1
+    )
+    assert "status=running" in first
+    assert "cancel_squad_agent(" in first
+    run_id = first.split("run_id=")[1].split(" | ")[0]
+    assert run_id in _JOBS
+
+    cancelled = await cancel_squad_agent(run_id)
+    assert "status=cancelled" in cancelled
+    assert "conversation_cleaned=True" in cancelled
+    assert run_id not in _JOBS
+    assert cleaned == ["sess-test-1"]
+
+    lines = [
+        json.loads(line)
+        for line in (repo / ".squad" / "logs" / "routing-audit.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if line.strip()
+    ]
+    completed = [r for r in lines if r["event"] == "completed"][-1]
+    assert completed["status"] == "cancelled"
+    assert completed["conversation_cleaned"] is True
+
+
+async def test_cancel_squad_agent_unknown_id_and_recursion_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _JOBS.clear()
+    missing = await cancel_squad_agent("doesnotexist")
+    assert "Unknown or expired run_id" in missing
+
+    monkeypatch.setenv("SQUAD_SUBAGENT_ACTIVE", "1")
+    blocked = await cancel_squad_agent("doesnotexist")
+    assert "Nested subagent dispatch blocked" in blocked

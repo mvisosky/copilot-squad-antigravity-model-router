@@ -14,6 +14,8 @@ THINKING_ORDER: tuple[str, ...] = ("LOW", "MEDIUM", "HIGH", "XHIGH")
 ALLOWED_BACKENDS: frozenset[str] = frozenset({"acp"})
 ALLOWED_CLEANUP_MODES: frozenset[str] = frozenset({"always", "on_success", "never"})
 DEFAULT_TIMEOUT_SECONDS = 600
+DEFAULT_MCP_WAIT_SLICE_SECONDS = 120
+DEFAULT_IDLE_TIMEOUT_SECONDS = 180
 
 
 @dataclass(frozen=True)
@@ -27,6 +29,8 @@ class ResolvedRoute:
     clamped_from: str | None
     used_fallback: bool
     timeout_seconds: int
+    mcp_wait_slice_seconds: int = DEFAULT_MCP_WAIT_SLICE_SECONDS
+    idle_timeout_seconds: int | None = DEFAULT_IDLE_TIMEOUT_SECONDS
     stream_logs: bool = True
     acp_sandbox: bool = False
     cleanup_conversations: str = "always"
@@ -170,6 +174,49 @@ def resolve_route(
     if timeout_seconds <= 0:
         raise ValueError("timeout_seconds must be a positive integer.")
 
+    raw_wait_slice = os.environ.get("SQUAD_MCP_WAIT_SLICE_SECONDS")
+    if raw_wait_slice is not None and raw_wait_slice.strip() != "":
+        wait_slice_source: Any = raw_wait_slice.strip()
+        wait_slice_label = "SQUAD_MCP_WAIT_SLICE_SECONDS"
+    else:
+        wait_slice_source = config.get("mcp_wait_slice_seconds", DEFAULT_MCP_WAIT_SLICE_SECONDS)
+        wait_slice_label = "mcp_wait_slice_seconds"
+    if isinstance(wait_slice_source, bool):
+        raise ValueError(f"{wait_slice_label} must be a positive integer.")
+    try:
+        mcp_wait_slice_seconds = int(wait_slice_source)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"Invalid {wait_slice_label} value: {wait_slice_source!r}. Must be a positive integer."
+        ) from exc
+    if mcp_wait_slice_seconds <= 0:
+        raise ValueError(f"{wait_slice_label} must be a positive integer.")
+
+    raw_idle = os.environ.get("SQUAD_IDLE_TIMEOUT_SECONDS")
+    if raw_idle is not None and raw_idle.strip() != "":
+        idle_source: Any = raw_idle.strip()
+        idle_label = "SQUAD_IDLE_TIMEOUT_SECONDS"
+    else:
+        idle_source = config.get("idle_timeout_seconds", DEFAULT_IDLE_TIMEOUT_SECONDS)
+        idle_label = "idle_timeout_seconds"
+    if idle_source is None or idle_source is False:
+        idle_timeout_seconds: int | None = None
+    elif idle_source is True:
+        raise ValueError(f"{idle_label} must be a non-negative integer, 0, null, or false.")
+    elif isinstance(idle_source, str) and idle_source.strip().lower() in {"0", "none", "off", "false"}:
+        idle_timeout_seconds = None
+    else:
+        try:
+            parsed_idle = int(idle_source)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"Invalid {idle_label} value: {idle_source!r}. "
+                "Must be a non-negative integer, 0, null, or false."
+            ) from exc
+        if parsed_idle < 0:
+            raise ValueError(f"{idle_label} must be a non-negative integer (0 disables).")
+        idle_timeout_seconds = None if parsed_idle == 0 else parsed_idle
+
     members = config.get("members", {})
     if not isinstance(members, dict):
         raise ValueError("members must be a JSON object.")
@@ -227,6 +274,8 @@ def resolve_route(
         clamped_from=clamped_from,
         used_fallback=used_fallback,
         timeout_seconds=timeout_seconds,
+        mcp_wait_slice_seconds=mcp_wait_slice_seconds,
+        idle_timeout_seconds=idle_timeout_seconds,
         stream_logs=stream_logs,
         acp_sandbox=acp_sandbox,
         cleanup_conversations=cleanup_conversations,

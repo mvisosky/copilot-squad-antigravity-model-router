@@ -5,6 +5,8 @@
   "acp_sandbox": false,
   "cleanup_conversations": true,
   "timeout_seconds": 600,
+  "mcp_wait_slice_seconds": 120,
+  "idle_timeout_seconds": 180,
   "allowed_thinking_levels": [
     "LOW",
     "MEDIUM",

@@ -50,6 +50,38 @@ def test_recursion_always_blocked_even_in_allow_all(tmp_path: Path) -> None:
         tmp_path,
     ).allow
     assert not evaluate_permission(
+        {"name": "wait_squad_agent", "kind": "execute", "args": {}},
+        policy,
+        tmp_path,
+        tmp_path,
+    ).allow
+    assert not evaluate_permission(
+        {"name": "cancel_squad_agent", "kind": "execute", "args": {}},
+        policy,
+        tmp_path,
+        tmp_path,
+    ).allow
+    assert not evaluate_permission(
+        {
+            "name": "call_mcp_tool",
+            "kind": "execute",
+            "args": {"ServerName": "squad_state", "ToolName": "cancel_squad_agent"},
+        },
+        policy,
+        tmp_path,
+        tmp_path,
+    ).allow
+    assert not evaluate_permission(
+        {
+            "name": "call_mcp_tool",
+            "kind": "execute",
+            "args": {"ServerName": "squad_state", "ToolName": "wait_squad_agent"},
+        },
+        policy,
+        tmp_path,
+        tmp_path,
+    ).allow
+    assert not evaluate_permission(
         {"name": "invoke_subagent", "kind": "execute", "args": {}},
         policy,
         tmp_path,

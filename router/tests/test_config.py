@@ -158,3 +158,45 @@ def test_cleanup_conversations_modes_and_env_override(monkeypatch: pytest.Monkey
     config["cleanup_conversations"] = "invalid-mode"
     with pytest.raises(ValueError, match="Invalid cleanup_conversations"):
         resolve_route(config, "scribe")
+
+
+def test_mcp_wait_slice_seconds_config_and_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = _load_universal_config()
+    assert resolve_route(config, "scribe").mcp_wait_slice_seconds == 120
+
+    config["mcp_wait_slice_seconds"] = 90
+    assert resolve_route(config, "scribe").mcp_wait_slice_seconds == 90
+
+    monkeypatch.setenv("SQUAD_MCP_WAIT_SLICE_SECONDS", "60")
+    assert resolve_route(config, "scribe").mcp_wait_slice_seconds == 60
+
+    monkeypatch.delenv("SQUAD_MCP_WAIT_SLICE_SECONDS")
+    for bad in (0, -5, "abc"):
+        config["mcp_wait_slice_seconds"] = bad
+        with pytest.raises(ValueError, match="mcp_wait_slice_seconds"):
+            resolve_route(config, "scribe")
+
+
+def test_idle_timeout_seconds_config_and_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = _load_universal_config()
+    assert resolve_route(config, "scribe").idle_timeout_seconds == 180
+
+    config["idle_timeout_seconds"] = 90
+    assert resolve_route(config, "scribe").idle_timeout_seconds == 90
+
+    for disabled in (0, None, False):
+        config["idle_timeout_seconds"] = disabled
+        assert resolve_route(config, "scribe").idle_timeout_seconds is None
+
+    monkeypatch.setenv("SQUAD_IDLE_TIMEOUT_SECONDS", "45")
+    assert resolve_route(config, "scribe").idle_timeout_seconds == 45
+
+    for env_disabled in ("0", "off", "none", "false"):
+        monkeypatch.setenv("SQUAD_IDLE_TIMEOUT_SECONDS", env_disabled)
+        assert resolve_route(config, "scribe").idle_timeout_seconds is None
+
+    monkeypatch.delenv("SQUAD_IDLE_TIMEOUT_SECONDS")
+    for bad in (-1, True, "abc"):
+        config["idle_timeout_seconds"] = bad
+        with pytest.raises(ValueError, match="idle_timeout_seconds"):
+            resolve_route(config, "scribe")

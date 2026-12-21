@@ -18,7 +18,7 @@ Guidelines for maintaining **Copilot Squad Antigravity Model Router** (`squad-mo
   - `backends.py` — Ephemeral `agy acp --stdio` JSON-RPC client backend.
   - `prompt.py` — Clean-context prompt assembler honoring `stateBackend` and `teamRoot`.
   - `audit.py` — Async-safe JSONL audit logger.
-  - `server.py` — FastMCP stdio server exposing `run_squad_agent`.
+  - `server.py` — FastMCP stdio server exposing `run_squad_agent`, `wait_squad_agent`, and `cancel_squad_agent`.
 - `examples/routing/routing.example.json` — Full custom-cast routing example.
 - `examples/devcontainer/` — Sample Dev Container configurations (Option 1 default, Option 2 sandbox-enabled).
 
@@ -32,11 +32,11 @@ Guidelines for maintaining **Copilot Squad Antigravity Model Router** (`squad-mo
    - Launch ephemeral `agy acp --stdio --include-default-customizations=false` subprocesses (adding `--sandbox` only when `acp_sandbox` is enabled). Never pass `--dangerously-skip-permissions`.
    - Attach discovered non-router MCP servers inline via `session/new` `mcpServers`, excluding all `squad_*_router` variants.
    - Pin `model`, `thought_level`, and `mode="default"` via `session/set_config_option` before `session/prompt`.
-   - Send `session/cancel` on timeout and always terminate the child subprocess in `finally:`.
-   - Clean up ephemeral `sessionId` conversations via `agy conversations clean --yes <session_id>` after process termination according to `cleanup_conversations` (`always` / `on_success` / `never`, default `always`), best-effort so cleanup failures never mask specialist results.
+   - Send a bounded (`2s`) `session/cancel` on timeout, idle timeout (`idle_timeout_seconds`, default `180s`), or cancellation, shield `finally:` cleanup (`_terminate_process` + `agy conversations clean --yes <session_id>`) via `anyio.CancelScope(shield=True)` when available, and clean up ephemeral `sessionId` conversations according to `cleanup_conversations` (`always` / `on_success` / `never`, default `always`), best-effort so cleanup failures never mask specialist results.
+   - Keep long-running jobs alive across chunked `mcp_wait_slice_seconds` waits (default `120s`, below `agy`'s `180s` MCP ceiling) so coordinators can continue via `wait_squad_agent(run_id)` or stop early via `cancel_squad_agent(run_id)`.
 6. **Fail-closed permission policy (`router/src/squad_model_router/policy.py`):**
    - Evaluate every `session/request_permission` callback deterministically.
-   - Always deny nested recursion (`run_squad_agent`, `invoke_subagent`, any `squad_*_router` MCP server) even under `mode="allow_all"`.
+   - Always deny nested recursion (`run_squad_agent`, `wait_squad_agent`, `cancel_squad_agent`, `invoke_subagent`, any `squad_*_router` MCP server) even under `mode="allow_all"`.
    - Unknown tools fail closed (denied).
 7. **Recursion guard:** Always inject `SQUAD_SUBAGENT_ACTIVE=1` and increment `SQUAD_ROUTER_DEPTH` in child worker processes, and keep all router name variants excluded in `mcp_discovery.py`.
 8. **Dev Container `uv` feature:** Always use `ghcr.io/mvisosky/devcontainer-features/uv:0` in examples (never `ghcr.io/va-h/devcontainers-features/uv:1`).

@@ -97,7 +97,7 @@ That single script:
 
 1. Open **Customizations / Plugins** (or click `[squad-model-router](customization://squad-model-router)`) and confirm it is **enabled** with `1 skill`, `1 rule`, `1 hook`, and `1 MCP server`.
    *(If you just installed it, reload the window or restart the app so the UI picks up the MCP server.)*
-2. Open **Additional Options (`...`) > MCP Servers** and confirm `router` is connected and exposes `run_squad_agent`.
+2. Open **Additional Options (`...`) > MCP Servers** and confirm `router` is connected and exposes `run_squad_agent`, `wait_squad_agent`, and `cancel_squad_agent`.
 3. Open a Squad repository that has been bootstrapped (see Quick Start above).
 4. Start a conversation with the **Squad** coordinator agent (selecting `squad` in the agent selector).
 5. When the coordinator dispatches specialists, you will see:
@@ -153,6 +153,7 @@ Each invocation emits **two** JSONL records sharing the same `run_id` (plus `blo
 - **Per-run raw NDJSON stream log (`stream_logs: true`):** `.squad/logs/runs/<run_id>-<member>.jsonl` records all ACP JSON-RPC frames and router `_router_event: "permission"` allow/deny decisions. Tail it live with `tail -f .squad/logs/runs/<run_id>-<member>.jsonl`. Disable with `"stream_logs": false` or `SQUAD_STREAM_LOGS=0`.
 - **Live MCP & stderr milestones:** Session metadata, tool state transitions, permission verdicts, and cleanup status emit via FastMCP `ctx.info` and MCP `stderr`.
 - **Auto-cleanup of saved specialist conversations (`cleanup_conversations: true`):** Every `agy acp` run persists a saved conversation (~480 KB) on disk. By default, the router runs `agy conversations clean --yes <session_id>` after the specialist exits so ephemeral subagent runs do not clutter `agy conversations list` (your coordinator conversation is untouched). Set `"cleanup_conversations"` to `"on_success"` (keep failed runs for debugging) or `false` / `"never"` to retain all conversations (overridable via `SQUAD_CLEANUP_CONVERSATIONS`).
+- **Long-running specialists (`mcp_wait_slice_seconds`, default `120`), `idle_timeout_seconds` (default `180`), `wait_squad_agent`, & `cancel_squad_agent`:** `agy` cancels any single MCP tool call after `180s` by default (see [antigravity-cli#780](https://github.com/google-antigravity/antigravity-cli/issues/780)). As an additional guardrail, both `mcp_config.json` and the patched `squad.md` frontmatter also set `timeoutSeconds: 600`. If a specialist (such as `gemini-4-carbon` at `HIGH` or a cold Maven/Gradle build) is still working at `mcp_wait_slice_seconds` (`SQUAD_MCP_WAIT_SLICE_SECONDS`), `run_squad_agent` keeps the `agy acp` subprocess alive, emits periodic progress heartbeats, and returns `status=running` with a `run_id` so the coordinator calls `wait_squad_agent(run_id)` until completion (up to `timeout_seconds`). If `agy acp` emits no stdout activity for `idle_timeout_seconds` (`0` / `null` / `false` disables; overridable via `SQUAD_IDLE_TIMEOUT_SECONDS`), the watchdog aborts the stalled run automatically. Call `cancel_squad_agent(run_id)` to stop an unneeded or stuck specialist immediately. Timeouts and cancellations send a bounded `2s` `session/cancel`, shield cleanup, and record `"status": "cancelled"` / `"timeout"` in `routing-audit.jsonl`.
 
 ## Routing & Team Discovery
 
@@ -236,23 +237,35 @@ sequenceDiagram
     Router->>Worker: ACP: set model, thought_level, mode="default"
     Router->>Worker: ACP: session/prompt (charter + decisions + task)
 
-    Worker-->>Router: ACP: session/update (chunks, tool states)
+    Worker-->>Router: ACP: session/update (chunks, tool states — resets idle watchdog)
     Router-->>Logs: Append raw frames (runs/<run_id>-<member>.jsonl)
+    Router-->>Coord: MCP: progress heartbeat (every 15s)
     Worker->>Router: ACP: session/request_permission (toolCall)
     Router->>Router: Policy gate evaluates command / path / MCP
     Router-->>Worker: allow / deny (+ log _router_event="permission")
-
     Worker->>State: MCP: squad_state_* / squad_decide (inline attached)
-    Worker-->>Router: ACP: prompt result + usage
-    Router->>Logs: Append "completed" event (routing-audit.jsonl)
-    Router-->>Coord: Routing header + specialist response
+
+    opt Runs past mcp_wait_slice_seconds (120s)
+        Router-->>Coord: status=running (run_id + recent activity; worker stays alive)
+        Coord->>Router: MCP: wait_squad_agent(run_id) — or cancel_squad_agent(run_id)
+    end
+
+    alt Normal completion
+        Worker-->>Router: ACP: prompt result + usage
+    else idle_timeout_seconds (180s), timeout_seconds (600s), or cancel
+        Router->>Worker: ACP: session/cancel (2s bound) + terminate
+    end
+
+    Router->>Router: Shielded cleanup (agy conversations clean)
+    Router->>Logs: Append "completed" event (ok / timeout / cancelled)
+    Router-->>Coord: Routing header + specialist response (or error/cancel status)
 ```
 
 ### Required & Recommended Modifications to Copilot Squad Repositories
 
 | File | Required? | Managed By | What Changes |
 |---|---|---|---|
-| `.squad/routing.json` | **Required** | `bootstrap-squad-repo.mjs` (or copy from `templates/routing.default.json`) | Defines `"backend": "acp"`, `stream_logs`, `acp_sandbox`, `cleanup_conversations`, `timeout_seconds`, `model_caps`, `permissions`, `default`, and per-member pinned model + thinking level. |
+| `.squad/routing.json` | **Required** | `bootstrap-squad-repo.mjs` (or copy from `templates/routing.default.json`) | Defines `"backend": "acp"`, `stream_logs`, `acp_sandbox`, `cleanup_conversations`, `timeout_seconds`, `mcp_wait_slice_seconds`, `idle_timeout_seconds`, `model_caps`, `permissions`, `default`, and per-member pinned model + thinking level. |
 | `.agents/agents/squad.md` | **Required** | `scripts/patch-squad-adapter.mjs` (auto-reapplied by `PostToolUse` hook after `squad upgrade` / `squad client sync`) | Patches **YAML frontmatter** (adds `inheritMcp: true`, `inheritCustomizations: true`, strips `invoke_subagent` and `call_mcp_tool` from `tools:`, attaches portable `squad_model_router` under `mcpServers:`) and replaces **`## Dispatch adapter: Google Antigravity`**. |
 | Global `squad_state` MCP | Optional | `scripts/register-squad-mcp.mjs` (`--register-mcp`) | ACP workers attach `squad_state` inline via `session/new` automatically; global registration is only needed for standalone `agy` sessions. |
 | `.gitignore` | **Recommended** | `bootstrap-squad-repo.mjs` | Adds `.squad/logs/`. |
@@ -363,4 +376,6 @@ agy plugin validate --strict .
 | `tool run_squad_agent is not enabled for server ...` | Missing `inheritMcp: true` or `squad_model_router` in `squad.md`. | Run `scripts/patch-squad-adapter.mjs` and restart `agy --agent squad`. |
 | `unknown component: tool "call_mcp_tool" not found in registry` | `call_mcp_tool` manually listed in `squad.md` `tools:`. | Re-run `scripts/patch-squad-adapter.mjs`. |
 | Specialist command or edit was denied (`denials > 0`) | Blocked by ACP `permissions` policy. | Inspect `_router_event: "permission"` in `.squad/logs/runs/<run_id>-<member>.jsonl` and adjust `.squad/routing.json` if intentional. |
+| `status=running` returned before specialist finishes | Specialist exceeded `mcp_wait_slice_seconds` (default `120s`, below `agy`'s `180s` MCP ceiling). | Expected behavior for long runs (e.g. Carbon `HIGH` or cold builds) — the coordinator calls `wait_squad_agent(run_id)` to keep waiting up to `timeout_seconds`, or `cancel_squad_agent(run_id)` to abort. |
+| `agy acp produced no output for ... (idle timeout)` | Specialist subprocess stalled with no stdout JSON-RPC frames for `idle_timeout_seconds` (default `180s`). | Inspect `.squad/logs/runs/<run_id>-<member>.jsonl`; raise `idle_timeout_seconds` (or set `0` to disable) for silent long builds, or re-run with a narrower task. |
 | `Nested subagent dispatch blocked (SQUAD_SUBAGENT_ACTIVE=1)` | Specialist tried to delegate recursively. | Expected behavior — specialists complete work directly. |

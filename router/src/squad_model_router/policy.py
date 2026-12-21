@@ -60,7 +60,7 @@ _SHELL_TOOL_NAMES: frozenset[str] = frozenset(
 )
 
 _RECURSION_TOOL_NAMES: frozenset[str] = frozenset(
-    {"run_squad_agent", "invoke_subagent"}
+    {"run_squad_agent", "wait_squad_agent", "cancel_squad_agent", "invoke_subagent"}
 )
 
 _READ_PATH_KEYS: tuple[str, ...] = (
