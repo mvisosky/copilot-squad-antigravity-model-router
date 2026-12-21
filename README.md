@@ -37,12 +37,20 @@ flowchart LR
 - **Soft guidance only:** Squad emits a single `.agents/agents/squad.md` coordinator, so charter `## Model` notes aren't enforced; `invoke_subagent` defaults to `"inherit"`.
 - **Missing guardrails:** No deterministic `.squad/routing.json`, ACP permission policy gate, Carbon `HIGH` clamping, or audit/stream logs.
 
+## Verification Status
+
+This plugin is currently live-tested in one primary environment, with broader logic covered by automated unit tests:
+
+- **Live end-to-end verified:** **Copilot Squad 2.0** inside a Linux Dev Container (Option 1: `enableTerminalSandbox: false`), `agy --agent squad` CLI, Google AI subscription auth (`agy login`), and Squad's `local` state backend (ACP dispatch, pinned models/thinking levels, `session/request_permission` gating, inline `squad_state` MCP attachment, and audit/stream logs).
+- **Unit & manifest tested (simulated ACP):** Routing resolution, Carbon `HIGH` clamping, permission policy evaluation, MCP discovery, wait-slice/cancel/idle-watchdog handling, and MCP `roots/list` fallback are verified via `pytest` against a fake ACP subprocess and `agy plugin validate --strict`.
+- **Supported by design, not yet live-verified:** Antigravity App (Desktop / IDE), native Windows and macOS hosts, Dev Container Option 2 (`--sandbox` / `SYS_ADMIN`), `GEMINI_API_KEY` / Vertex AI ADC auth, and non-local Squad `stateBackend` / linked `teamRoot` repos.
+
 ## Prerequisites
 
 - **Google Antigravity CLI (`agy`)** — signed in via `agy login` (verify with `agy login --status`).
 - **`uv` / `uvx`** — used to launch the Python MCP server without polluting your system Python.
 - **Node.js 20+** — runs the setup, patching, and portable launcher scripts.
-- **Copilot Squad** initialized with Antigravity support (`npx squad init --client antigravity`).
+- **Copilot Squad 2.0+** initialized with Antigravity support (`npx squad init --client antigravity`).
 
 ## Quick Start
 
