@@ -229,7 +229,7 @@ sequenceDiagram
     participant State as squad_state (MCP)
 
     Coord->>Coord: Announce pinned model & thinking level
-    Coord->>Router: MCP: run_squad_agent(member, task, decisions)
+    Coord->>Router: MCP: run_squad_agent(member, task, workspace_dir, decisions)
     Router->>Router: Resolve routing.json + Carbon cap + policy
     Router->>Logs: Append "started" event (routing-audit.jsonl)
     Router->>Worker: Spawn ephemeral agy acp --stdio (SQUAD_SUBAGENT_ACTIVE=1)
@@ -246,7 +246,7 @@ sequenceDiagram
     Worker->>State: MCP: squad_state_* / squad_decide (inline attached)
 
     opt Runs past mcp_wait_slice_seconds (120s)
-        Router-->>Coord: status=running (run_id + recent activity; worker stays alive)
+        Router-->>Coord: status=running (run_id + recent activity, worker stays alive)
         Coord->>Router: MCP: wait_squad_agent(run_id) — or cancel_squad_agent(run_id)
     end
 
