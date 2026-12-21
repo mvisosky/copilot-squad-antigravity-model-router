@@ -364,6 +364,7 @@ node --check scripts/configure-agy-settings.mjs
 node --check scripts/install-router-plugin.mjs
 node --check scripts/bootstrap-squad-repo.mjs
 node --check scripts/uninstall-squad-repo.mjs
+node --check scripts/bump-version.mjs
 agy plugin validate --strict .
 ```
 

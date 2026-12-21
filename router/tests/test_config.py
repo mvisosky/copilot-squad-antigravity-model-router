@@ -200,3 +200,25 @@ def test_idle_timeout_seconds_config_and_env_override(monkeypatch: pytest.Monkey
         config["idle_timeout_seconds"] = bad
         with pytest.raises(ValueError, match="idle_timeout_seconds"):
             resolve_route(config, "scribe")
+
+
+def test_version_synchronized_across_manifest_pyproject_and_package() -> None:
+    import re
+
+    from squad_model_router import __version__
+
+    manifest = json.loads((PLUGIN_ROOT / "plugin.json").read_text(encoding="utf-8"))
+    manifest_version = manifest["version"]
+
+    pyproject_path = PLUGIN_ROOT / "router" / "pyproject.toml"
+    pyproject_text = pyproject_path.read_text(encoding="utf-8")
+    try:
+        import tomllib  # Python 3.11+
+
+        pyproject_version = tomllib.loads(pyproject_text)["project"]["version"]
+    except ImportError:
+        match = re.search(r'^version\s*=\s*"([^"]+)"', pyproject_text, re.MULTILINE)
+        assert match is not None, "Could not find version in router/pyproject.toml"
+        pyproject_version = match.group(1)
+
+    assert manifest_version == pyproject_version == __version__

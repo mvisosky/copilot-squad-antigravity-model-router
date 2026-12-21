@@ -1,6 +1,6 @@
 {
   "name": "squad-model-router",
   "displayName": "Copilot Squad Antigravity Model Router",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Routes Copilot Squad specialists on Google Antigravity (App and CLI) via Agent Client Protocol (agy acp) to hard-pinned Gemini models and thinking levels with per-tool permission policies."
 }

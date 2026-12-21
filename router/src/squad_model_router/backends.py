@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from squad_model_router import __version__
 from squad_model_router.config import ResolvedRoute
 from squad_model_router.mcp_discovery import discover_mcp_servers, to_acp_mcp_servers
 from squad_model_router.policy import evaluate_permission
@@ -354,7 +355,7 @@ async def run_via_acp(
                 {
                     "protocolVersion": 1,
                     "clientCapabilities": {},
-                    "clientInfo": {"name": "squad-model-router", "version": "0.2.0"},
+                    "clientInfo": {"name": "squad-model-router", "version": __version__},
                 },
             )
             new_res = await request(

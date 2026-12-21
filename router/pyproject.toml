@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "squad-model-router"
-version = "0.2.0"
+version = "0.3.0"
 description = "MCP router for Copilot Squad on Google Antigravity using Agent Client Protocol (agy acp) with per-member pinned Gemini models, thinking levels, and permission policies."
 requires-python = ">=3.10"
 dependencies = [

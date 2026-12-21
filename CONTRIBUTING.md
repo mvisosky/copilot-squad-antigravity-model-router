@@ -9,7 +9,7 @@ Guidelines for maintaining **Copilot Squad Antigravity Model Router** (`squad-mo
 - `hooks.json` — `PostToolUse` hook that keeps `.agents/agents/squad.md` patched and syncs `.squad/routing.json` from `.squad/team.md` after `squad init`, `squad cast`, `squad client sync`, or `squad upgrade`.
 - `rules/AGENTS.md` — Always-on rule injected when the plugin is enabled in a Squad workspace.
 - `skills/squad-routing-setup/SKILL.md` — On-demand setup runbook skill.
-- `scripts/` — Zero-dependency Node.js ESM helpers (`patch-squad-adapter.mjs`, `sync-routing-members.mjs`, `register-squad-mcp.mjs`, `configure-agy-settings.mjs`, `install-router-plugin.mjs`, `bootstrap-squad-repo.mjs`, `uninstall-squad-repo.mjs`).
+- `scripts/` — Zero-dependency Node.js ESM helpers (`patch-squad-adapter.mjs`, `sync-routing-members.mjs`, `register-squad-mcp.mjs`, `configure-agy-settings.mjs`, `install-router-plugin.mjs`, `bootstrap-squad-repo.mjs`, `uninstall-squad-repo.mjs`, `bump-version.mjs`).
 - `templates/` — Universal starter `.squad/routing.json` (`default` + 4 built-ins + ACP `permissions`), Antigravity dispatch adapter block, and charter `## Model` snippet.
 - `router/` — `uvx`-installable Python MCP server (`squad_model_router`) + pytest suite:
   - `config.py` — Routing loader, unified `acp` backend validation, Carbon cap clamp, `stream_logs` / `acp_sandbox` flags, and permission policy resolution.
@@ -58,6 +58,7 @@ node --check scripts/configure-agy-settings.mjs
 node --check scripts/install-router-plugin.mjs
 node --check scripts/bootstrap-squad-repo.mjs
 node --check scripts/uninstall-squad-repo.mjs
+node --check scripts/bump-version.mjs
 
 # Strict Antigravity plugin validation
 agy plugin validate --strict .
