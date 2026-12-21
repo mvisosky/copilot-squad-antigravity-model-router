@@ -2,8 +2,8 @@
 
 Two ready-to-use Dev Container templates for running Copilot Squad + Google Antigravity (`agy acp`) with `squad-model-router`:
 
-- [`devcontainer.json`](./devcontainer.json) — **Option 1 (Default docker boundary):** Disables `agy`'s nested Linux terminal sandbox inside Docker (`enableTerminalSandbox: false`) and keeps Docker's default seccomp/capability boundary intact. Pair with the ACP permission policy gate in `.squad/routing.json` and, for untrusted repos or dependencies, container-level egress firewalling.
-- [`devcontainer.sandbox-enabled.json`](./devcontainer.sandbox-enabled.json) — **Option 2 (Nested sandbox enabled):** Grants `SYS_ADMIN` and relaxes seccomp/AppArmor so `agy`'s inner Linux sandbox can run inside the container. Set `"acp_sandbox": true` in `.squad/routing.json` (or `SQUAD_ACP_SANDBOX=1`) so spawned `agy acp` workers also pass `--sandbox`.
+- [`devcontainer.json`](./devcontainer.json) — **Option 1 (Default docker boundary):** Disables `agy`'s nested Linux terminal sandbox inside Docker (`enableTerminalSandbox: false`, `acp_sandbox: false`) so both the coordinator and ACP workers can execute shell commands while keeping Docker's default seccomp/capability boundary intact. Pair with the ACP permission policy gate in `.squad/routing.json` and, for untrusted repos or dependencies, container-level egress firewalling.
+- [`devcontainer.sandbox-enabled.json`](./devcontainer.sandbox-enabled.json) — **Option 2 (Nested sandbox enabled):** Grants `SYS_ADMIN` and relaxes seccomp/AppArmor so `agy`'s inner Linux sandbox can run inside the container. Keeps `enableTerminalSandbox` enabled and sets `"remoteEnv": { "SQUAD_ACP_SANDBOX": "1" }` so spawned `agy acp` workers explicitly pass `--sandbox` out of the box (even if `settings.json` is later changed).
 
 Both use:
 - `ghcr.io/mvisosky/devcontainer-features/antigravity-cli:1`
@@ -18,6 +18,11 @@ When `agy` runs a shell command on Linux, it re-execs `/usr/local/bin/agy` as a 
 Command failed to run: fork/exec /usr/local/bin/agy: operation not permitted.
 ```
 
+Verified directly inside an unprivileged Dev Container (`agy acp --stdio`):
+- `agy acp --stdio` inherits `enableTerminalSandbox` from `~/.gemini/antigravity-cli/settings.json` (default `true`), so shell commands fail even without `--sandbox` unless `enableTerminalSandbox` is `false`.
+- Passing `--sandbox` (`acp_sandbox: true` or `SQUAD_ACP_SANDBOX=1`) overrides `enableTerminalSandbox: false` and re-enables the nested sandbox.
+- The ACP `session/request_permission` policy gate runs independently of the OS sandbox and still blocks denied commands (e.g. `curl`) when `enableTerminalSandbox` is `false`.
+
 ## Security Trade-Offs & Defense in Depth
 
 Under the unified **ACP (`agy acp`)** backend, `squad-model-router` no longer uses `--dangerously-skip-permissions`. Every specialist tool call passes through `session/request_permission`, enforcing `.squad/routing.json`'s `permissions` policy (`protected_path_patterns`, `denied_command_patterns`, `allow_bypass_sandbox: false`, workspace-only writes, optional `read_only`, `allowed_command_prefixes`, `allowed_write_paths`).
@@ -26,7 +31,7 @@ Under the unified **ACP (`agy acp`)** backend, `squad-model-router` no longer us
 |---|---|---|
 | **Container → Host boundary** | Stronger (default Docker seccomp & no `SYS_ADMIN`) | Relaxed (`SYS_ADMIN`, `seccomp=unconfined`, `apparmor=unconfined`) |
 | **ACP Policy Gate** | Active (`session/request_permission`) | Active (`session/request_permission`) |
-| **Inner OS Terminal Sandbox** | Disabled (`enableTerminalSandbox: false`) | Enabled (`--sandbox` on ACP workers) |
+| **Inner OS Terminal Sandbox** | Disabled (`enableTerminalSandbox: false`, `acp_sandbox: false`) | Enabled (`enableTerminalSandbox` default + `SQUAD_ACP_SANDBOX=1` / `--sandbox`) |
 
 > **Important:** Do not pass sensitive Windows host secrets into the container unless required. For untrusted repositories or dependencies, add **container-level egress firewalling** (a Squid allowlist proxy sidecar attached to an `internal: true` Docker network) so even approved commands like `mvn test` or `npm test` cannot reach arbitrary external hosts.
 
@@ -46,7 +51,7 @@ If you vendored or cloned this plugin into `.agents/plugins/squad-model-router` 
 "postCreateCommand": {
   "agy-settings": "node .agents/plugins/squad-model-router/scripts/configure-agy-settings.mjs",
   "router-plugin": "node .agents/plugins/squad-model-router/scripts/install-router-plugin.mjs --if-agy-present",
-  "squad-bootstrap": "node .agents/plugins/squad-model-router/scripts/bootstrap-squad-repo.mjs --if-agy-present"
+  "squad-bootstrap": "node .agents/plugins/squad-model-router/scripts/bootstrap-squad-repo.mjs"
 }
 ```
 
@@ -62,3 +67,5 @@ Or using the helper script:
 ```bash
 node ~/.gemini/config/plugins/squad-model-router/scripts/install-router-plugin.mjs --force
 ```
+
+*(When run from the global `~/.gemini/config/plugins/` install directory, `install-router-plugin.mjs` automatically defaults `--source` to GitHub instead of the deleted install path. Pass `--source <path|url>` to override.)*

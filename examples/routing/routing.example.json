@@ -65,7 +65,13 @@
     "lambert": {
       "model": "gemini-helium",
       "thinking": "MEDIUM",
-      "notes": "QA Tester — rapid test generation and verification loops."
+      "notes": "QA Tester — rapid test generation and verification loops.",
+      "permissions": {
+        "allowed_write_paths": [
+          "src/test/**",
+          "tests/**"
+        ]
+      }
     },
     "scribe": {
       "model": "gemini-helium",
@@ -80,12 +86,18 @@
     "rai": {
       "model": "gemini-4-carbon",
       "thinking": "HIGH",
-      "notes": "Built-in Responsible AI reviewer."
+      "notes": "Built-in Responsible AI reviewer (read-only; read/search and squad_state_* MCP tools remain allowed).",
+      "permissions": {
+        "mode": "read_only"
+      }
     },
     "fact-checker": {
       "model": "gemini-4-carbon",
       "thinking": "HIGH",
-      "notes": "Built-in devil's advocate and verification agent."
+      "notes": "Built-in devil's advocate and verification agent (read-only; read/search and squad_state_* MCP tools remain allowed).",
+      "permissions": {
+        "mode": "read_only"
+      }
     }
   }
 }

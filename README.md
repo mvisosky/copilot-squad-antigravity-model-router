@@ -304,7 +304,7 @@ node ~/.gemini/config/plugins/squad-model-router/scripts/patch-squad-adapter.mjs
 
 Templates live in [`examples/devcontainer/`](./examples/devcontainer/):
 - `devcontainer.json` — **Option 1 (default):** sets `enableTerminalSandbox: false` in `~/.gemini/antigravity-cli/settings.json` while keeping Docker's default seccomp boundary. The ACP permission policy gate remains active.
-- `devcontainer.sandbox-enabled.json` — **Option 2:** grants `SYS_ADMIN` / relaxed seccomp so `agy`'s nested sandbox runs inside Docker. Pair with `"acp_sandbox": true` in `.squad/routing.json`.
+- `devcontainer.sandbox-enabled.json` — **Option 2:** grants `SYS_ADMIN` / relaxed seccomp so `agy`'s nested sandbox runs inside Docker, and sets `SQUAD_ACP_SANDBOX=1` out of the box.
 - For untrusted repos or dependencies, pair either option with **container-level egress firewalling** (a Squid domain-allowlist proxy sidecar attached to an `internal: true` Docker network) so even approved commands like `mvn test` or `npm test` cannot reach arbitrary external hosts.
 
 See [`examples/devcontainer/README.md`](./examples/devcontainer/README.md) for details.

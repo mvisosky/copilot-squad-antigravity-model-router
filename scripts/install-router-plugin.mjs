@@ -5,8 +5,10 @@
  *
  * Flags:
  *   --source <path|url>  Local plugin directory or Git URL to install from.
- *                        Defaults to this plugin's root directory if valid,
- *                        otherwise https://github.com/mvisosky/copilot-squad-antigravity-model-router.
+ *                        Defaults to this plugin's root directory when run from
+ *                        a local clone/repo, or https://github.com/mvisosky/copilot-squad-antigravity-model-router
+ *                        when run from the global ~/.gemini/config/plugins/ install
+ *                        (so `--force` refreshes from GitHub instead of a deleted path).
  *   --if-agy-present     Exit 0 cleanly when `agy` is not on PATH.
  *   --dry-run            Print the resolved command without executing it.
  *   --force              Reinstall even if already installed globally.
@@ -49,8 +51,23 @@ function parseArgs(argv) {
   return opts;
 }
 
+function isInsideGlobalPluginsDir(dirPath) {
+  const pluginsRoot = path.resolve(
+    path.join(os.homedir(), ".gemini", "config", "plugins")
+  );
+  const resolved = path.resolve(dirPath);
+  const normalize = (p) =>
+    process.platform === "win32" ? p.toLowerCase() : p;
+  const normRoot = normalize(pluginsRoot);
+  const normTarget = normalize(resolved);
+  return normTarget === normRoot || normTarget.startsWith(normRoot + path.sep);
+}
+
 function resolveDefaultSource() {
-  if (fs.existsSync(path.join(PLUGIN_ROOT, "plugin.json"))) {
+  if (
+    fs.existsSync(path.join(PLUGIN_ROOT, "plugin.json")) &&
+    !isInsideGlobalPluginsDir(PLUGIN_ROOT)
+  ) {
     return PLUGIN_ROOT;
   }
   return DEFAULT_REPO_URL;

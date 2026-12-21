@@ -8,6 +8,9 @@
   "capAdd": [
     "SYS_ADMIN"
   ],
+  "remoteEnv": {
+    "SQUAD_ACP_SANDBOX": "1"
+  },
   "features": {
     "ghcr.io/devcontainers/features/node:1": {
       "version": "22"
@@ -20,6 +23,6 @@
   },
   "postCreateCommand": {
     "router-plugin": "sh -c 'if command -v agy >/dev/null 2>&1 && [ ! -f \"$HOME/.gemini/config/plugins/squad-model-router/plugin.json\" ]; then agy plugin install https://github.com/mvisosky/copilot-squad-antigravity-model-router; fi'",
-    "squad-bootstrap": "sh -c 'P=\"$HOME/.gemini/config/plugins/squad-model-router/scripts/bootstrap-squad-repo.mjs\"; if [ -f \"$P\" ] && [ -f \".agents/agents/squad.md\" ]; then node \"$P\" --if-agy-present; fi'"
+    "squad-bootstrap": "sh -c 'P=\"$HOME/.gemini/config/plugins/squad-model-router/scripts/bootstrap-squad-repo.mjs\"; if [ -f \"$P\" ] && [ -f \".agents/agents/squad.md\" ]; then node \"$P\"; fi'"
   }
 }

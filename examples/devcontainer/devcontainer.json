@@ -14,6 +14,6 @@
   "postCreateCommand": {
     "agy-settings": "node -e 'const fs=require(\"fs\"),os=require(\"os\"),p=require(\"path\"),f=p.join(os.homedir(),\".gemini\",\"antigravity-cli\",\"settings.json\");fs.mkdirSync(p.dirname(f),{recursive:true});let d={};try{d=JSON.parse(fs.readFileSync(f,\"utf8\"))}catch{}d.enableTerminalSandbox=false;fs.writeFileSync(f,JSON.stringify(d,null,2)+\"\\n\")'",
     "router-plugin": "sh -c 'if command -v agy >/dev/null 2>&1 && [ ! -f \"$HOME/.gemini/config/plugins/squad-model-router/plugin.json\" ]; then agy plugin install https://github.com/mvisosky/copilot-squad-antigravity-model-router; fi'",
-    "squad-bootstrap": "sh -c 'P=\"$HOME/.gemini/config/plugins/squad-model-router/scripts/bootstrap-squad-repo.mjs\"; if [ -f \"$P\" ] && [ -f \".agents/agents/squad.md\" ]; then node \"$P\" --if-agy-present; fi'"
+    "squad-bootstrap": "sh -c 'P=\"$HOME/.gemini/config/plugins/squad-model-router/scripts/bootstrap-squad-repo.mjs\"; if [ -f \"$P\" ] && [ -f \".agents/agents/squad.md\" ]; then node \"$P\"; fi'"
   }
 }
