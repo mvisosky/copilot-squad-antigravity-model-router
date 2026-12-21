@@ -144,24 +144,17 @@ export function inferRouteForRole(role, defaultEntry = { model: "gemini-4-hydrog
       notes: `Auto-assigned from team.md role "${role}" (clamped to HIGH max).`,
     };
   }
-  if (/\b(backend|frontend|full[- ]?stack|engineer|developer|mobile|api|data|ml)\b/.test(r)) {
-    return {
-      model: "gemini-4-neon",
-      thinking: "HIGH",
-      notes: `Auto-assigned from team.md role "${role}" (supports XHIGH override).`,
-    };
-  }
-  if (/\b(devops|sre|infrastructure|infra|platform|cloud|release|ci\/cd|ci|ops)\b/.test(r)) {
-    return {
-      model: "gemini-4-hydrogen",
-      thinking: "HIGH",
-      notes: `Auto-assigned from team.md role "${role}".`,
-    };
-  }
-  if (/\b(qa|tester|testing|sdet|quality|verification)\b/.test(r)) {
+  if (/\b(qa|test|tester|testing|sdet|quality|verification)\b/.test(r)) {
     return {
       model: "gemini-helium",
       thinking: "MEDIUM",
+      notes: `Auto-assigned from team.md role "${role}".`,
+    };
+  }
+  if (/\b(devops|sre|site reliability|infrastructure|infra|platform|cloud|release|ci\/cd|ci|ops)\b/.test(r)) {
+    return {
+      model: "gemini-4-hydrogen",
+      thinking: "HIGH",
       notes: `Auto-assigned from team.md role "${role}".`,
     };
   }
@@ -170,6 +163,13 @@ export function inferRouteForRole(role, defaultEntry = { model: "gemini-4-hydrog
       model: "gemini-helium",
       thinking: "LOW",
       notes: `Auto-assigned from team.md role "${role}".`,
+    };
+  }
+  if (/\b(backend|frontend|full[- ]?stack|engineer|developer|mobile|api|data|ml)\b/.test(r)) {
+    return {
+      model: "gemini-4-neon",
+      thinking: "HIGH",
+      notes: `Auto-assigned from team.md role "${role}" (supports XHIGH override).`,
     };
   }
 

@@ -166,15 +166,15 @@ Each invocation emits **two** JSONL records sharing the same `run_id` (plus `blo
 | `fact-checker` | `gemini-4-carbon` | `HIGH` | `HIGH` |
 | `default` | `gemini-4-hydrogen` | `MEDIUM` | `XHIGH` |
 
-When `sync-routing-members.mjs` (or `bootstrap-squad-repo.mjs` / the `PostToolUse` hook) reads `.squad/team.md`, it skips `@copilot` and human rows and appends only missing members using these role defaults:
+When `sync-routing-members.mjs` (or `bootstrap-squad-repo.mjs` / the `PostToolUse` hook) reads `.squad/team.md`, it skips `@copilot` and human rows and appends only missing members using these role defaults (matched top-to-bottom on the `Role` column, so specialized titles like `"Test Engineer"` or `"DevOps Engineer"` match before generic `engineer` / `developer`):
 
 | Role Keywords | Starting Model | Thinking |
 |---|---|---|
 | `architect`, `lead`, `principal`, `staff`, `security`, `reviewer` | `gemini-4-carbon` | `HIGH` *(max)* |
-| `backend`, `frontend`, `full-stack`, `engineer`, `developer`, `mobile`, `api`, `data`, `ml` | `gemini-4-neon` | `HIGH` |
-| `devops`, `sre`, `infrastructure`, `platform`, `cloud`, `release`, `ci`, `ops` | `gemini-4-hydrogen` | `HIGH` |
-| `qa`, `tester`, `testing`, `sdet`, `quality`, `verification` | `gemini-helium` | `MEDIUM` |
+| `qa`, `test`, `tester`, `testing`, `sdet`, `quality`, `verification` | `gemini-helium` | `MEDIUM` |
+| `devops`, `sre`, `site reliability`, `infrastructure`, `infra`, `platform`, `cloud`, `release`, `ci/cd`, `ci`, `ops` | `gemini-4-hydrogen` | `HIGH` |
 | `docs`, `documentation`, `writer`, `devrel`, `scribe`, `changelog` | `gemini-helium` | `LOW` |
+| `backend`, `frontend`, `full-stack`, `engineer`, `developer`, `mobile`, `api`, `data`, `ml` | `gemini-4-neon` | `HIGH` |
 | Anything else | `gemini-4-hydrogen` | `MEDIUM` |
 
 See [`examples/routing/routing.example.json`](./examples/routing/routing.example.json) for a full custom-cast example. Per-call `model_override` / `thinking_override` (`LOW`–`XHIGH`) are supported; `XHIGH` on `gemini-4-carbon` is automatically clamped to `HIGH` and logged (`"clamped_from": "XHIGH"`).
