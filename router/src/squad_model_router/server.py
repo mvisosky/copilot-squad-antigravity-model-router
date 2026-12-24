@@ -16,6 +16,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 from mcp.server.fastmcp import Context, FastMCP
+from mcp.types import ToolAnnotations
 
 from squad_model_router.audit import append_audit_record
 from squad_model_router.backends import RunResult, run_via_acp
@@ -487,7 +488,14 @@ async def _await_job_slice(
         return _format_running_response(job)
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        readOnlyHint=False,
+        destructiveHint=True,
+        idempotentHint=False,
+        openWorldHint=True,
+    )
+)
 async def run_squad_agent(
     member: str,
     task: str,
@@ -680,7 +688,14 @@ async def run_squad_agent(
     return await _await_job_slice(job, ctx, float(effective_wait))
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        readOnlyHint=True,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=False,
+    )
+)
 async def wait_squad_agent(
     run_id: str,
     wait_seconds: int | None = None,
@@ -714,7 +729,14 @@ async def wait_squad_agent(
     return await _await_job_slice(job, ctx, float(effective_wait))
 
 
-@mcp.tool()
+@mcp.tool(
+    annotations=ToolAnnotations(
+        readOnlyHint=False,
+        destructiveHint=True,
+        idempotentHint=True,
+        openWorldHint=False,
+    )
+)
 async def cancel_squad_agent(
     run_id: str,
     ctx: Context | None = None,

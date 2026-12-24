@@ -18,6 +18,7 @@ from squad_model_router.server import (
     _JOBS,
     _file_uri_to_path,
     cancel_squad_agent,
+    mcp,
     run_squad_agent,
     wait_squad_agent,
 )
@@ -684,3 +685,37 @@ async def test_run_squad_agent_error_hints_workspace_dir_when_cwd_is_plugin_root
 
     assert not (plugin_dir / ".squad" / "logs").exists()
     assert not (fake_home / ".squad" / "logs").exists()
+
+
+async def test_mcp_tool_annotations_are_explicit_booleans() -> None:
+    tools = {tool.name: tool for tool in await mcp.list_tools()}
+    expected = {
+        "run_squad_agent": {
+            "readOnlyHint": False,
+            "destructiveHint": True,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        },
+        "wait_squad_agent": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "cancel_squad_agent": {
+            "readOnlyHint": False,
+            "destructiveHint": True,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    }
+    assert set(tools.keys()) == set(expected.keys())
+    for name, hints in expected.items():
+        ann = tools[name].annotations
+        assert ann is not None, f"{name} is missing ToolAnnotations"
+        for field_name, expected_value in hints.items():
+            actual = getattr(ann, field_name)
+            assert type(actual) is bool, f"{name}.{field_name} must be an explicit bool"
+            assert actual is expected_value, (
+                f"{name}.{field_name}: expected {expected_value}, got {actual}"
+            )
